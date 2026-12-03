@@ -382,7 +382,6 @@ NodeService::ReasonForTermination NodeService::run()
                     }
                 }
             }
-            }
 #endif
         }
 
