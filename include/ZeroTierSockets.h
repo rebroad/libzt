@@ -1351,6 +1351,18 @@ ZTS_API int ZTCALL zts_init_set_low_bandwidth_mode(int enabled);
 ZTS_API int ZTCALL zts_init_set_port(unsigned short port);
 
 /**
+ * @brief Listen on a fixed number of UDP ports, selected from the configured random port range.
+ *
+ * This overrides the normal primary/secondary/tertiary selection. The primary port uses
+ * `zts_init_set_port()` when configured; remaining ports are selected randomly. At most four
+ * ports are supported. Must be called before `zts_node_start()`.
+ *
+ * @param port_count Number of ports to bind (1 through 4)
+ * @return `ZTS_ERR_OK` on success, `ZTS_ERR_ARG` if outside 1 through 4.
+ */
+ZTS_API int ZTCALL zts_init_set_port_count(unsigned int port_count);
+
+/**
  * @brief Set range that random ports will be selected from. This is an initialization function that can
  * only be called before `zts_node_start()`.
  *
@@ -1872,6 +1884,26 @@ typedef struct {
     /** Aggregate number of ND6 errors */
     uint32_t nd6_err;
 } zts_stats_counter_t;
+
+/** Counts of physical ZeroTier UDP packets sent and received on one local port. */
+typedef struct {
+    /** Local UDP port */
+    unsigned short port;
+    /** Datagrams received by libzt on this port */
+    uint64_t packets_in;
+    /** Datagrams successfully sent by libzt from this port */
+    uint64_t packets_out;
+} zts_port_stats_t;
+
+/**
+ * @brief Get packet counts for the node's configured listening ports.
+ *
+ * @param stats Output array with room for four entries
+ * @param count On success, receives the number of entries written
+ * @return `ZTS_ERR_OK` on success, `ZTS_ERR_ARG` for null arguments,
+ *         `ZTS_ERR_SERVICE` if the node is not running.
+ */
+ZTS_API int ZTCALL zts_node_get_port_stats(zts_port_stats_t* stats, unsigned int* count);
 
 /**
  * @brief Get all statistical counters for all protocols and levels.

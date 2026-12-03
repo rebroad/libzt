@@ -180,6 +180,12 @@ int zts_init_set_port(unsigned short port)
     return ZTS_ERR_OK;
 }
 
+int zts_init_set_port_count(unsigned int port_count)
+{
+    ACQUIRE_SERVICE_OFFLINE();
+    return zts_service->setPortCount(port_count);
+}
+
 int zts_init_set_random_port_range(unsigned short start_port, unsigned short end_port)
 {
     ACQUIRE_SERVICE_OFFLINE();
@@ -850,6 +856,15 @@ int zts_stats_get_all(zts_stats_counter_t* dst)
     return ZTS_ERR_NO_RESULT;
 #endif
 #undef lws
+}
+
+int zts_node_get_port_stats(zts_port_stats_t* stats, unsigned int* count)
+{
+    if (!stats || !count) {
+        return ZTS_ERR_ARG;
+    }
+    ACQUIRE_SERVICE(ZTS_ERR_SERVICE);
+    return zts_service->getPortStats(stats, count);
 }
 
 #ifdef __cplusplus

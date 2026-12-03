@@ -180,6 +180,7 @@ NodeService::NodeService()
     , _primaryPort()
     , _secondaryPort(0)
     , _tertiaryPort(0)
+    , _requestedPortCount(0)
     , _randomPortRangeStart(0)
     , _randomPortRangeEnd(0)
     , _udpPortPickerCounter(0)
@@ -271,90 +272,121 @@ NodeService::ReasonForTermination NodeService::run()
         unsigned int minPort = (_randomPortRangeStart ? _randomPortRangeStart : 20000);
         unsigned int maxPort = (_randomPortRangeEnd ? _randomPortRangeEnd : 45500);
 
-        // Make sure we can use the primary port, and hunt for one if
-        // configured to do so
-        const int portTrials = (_primaryPort == 0) ? 256 : 1;   // if port is 0, pick random
-        for (int k = 0; k < portTrials; ++k) {
-            if (_primaryPort == 0) {
-                unsigned int randp = 0;
-                Utils::getSecureRandom(&randp, sizeof(randp));
-                _primaryPort = (randp % (maxPort - minPort + 1)) + minPort;
+        {
+        Mutex::Lock portLock(_portStats_m);
+        if (_requestedPortCount) {
+            for (unsigned int i = 0; i < _requestedPortCount; ++i) {
+                const unsigned int configuredPort = (i == 0) ? _primaryPort : 0;
+                bool selected = false;
+                for (unsigned int trial = 0; trial < 256; ++trial) {
+                    unsigned int candidate = configuredPort;
+                    if (!candidate) {
+                        unsigned int randomPort = 0;
+                        Utils::getSecureRandom(&randomPort, sizeof(randomPort));
+                        candidate = (randomPort % (maxPort - minPort + 1)) + minPort;
+                    }
+                    bool duplicate = false;
+                    for (unsigned int previous = 0; previous < i; ++previous) {
+                        duplicate = duplicate || (_ports[previous] == candidate);
+                    }
+                    if (!duplicate && _trialBind(candidate)) {
+                        _ports[i] = candidate;
+                        selected = true;
+                        break;
+                    }
+                    if (configuredPort) {
+                        break;
+                    }
+                }
+                if (!selected) {
+                    Mutex::Lock _l(_termReason_m);
+                    _termReason = ONE_UNRECOVERABLE_ERROR;
+                    _fatalErrorMessage = "cannot bind requested local UDP ports";
+                    return _termReason;
+                }
             }
-            if (_trialBind(_primaryPort)) {
-                _ports[0] = _primaryPort;
-                break;
-            }
-            else {
-                _primaryPort = 0;
-            }
+            _primaryPort = _ports[0];
+            _secondaryPort = (_requestedPortCount > 1) ? _ports[1] : 0;
+            _tertiaryPort = (_requestedPortCount > 2) ? _ports[2] : 0;
         }
-        if (_ports[0] == 0) {
-            Mutex::Lock _l(_termReason_m);
-            _termReason = ONE_UNRECOVERABLE_ERROR;
-            _fatalErrorMessage = "cannot bind to local control interface port";
-            return _termReason;
-        }
-
-        // Attempt to bind to a secondary port.
-        // This exists because there are buggy NATs out there that fail if more
-        // than one device behind the same NAT tries to use the same internal
-        // private address port number. Buggy NATs are a running theme.
-        //
-        // This used to pick the secondary port based on the node ID until we
-        // discovered another problem: buggy routers and malicious traffic
-        // "detection".  A lot of routers have such things built in these days
-        // and mis-detect ZeroTier traffic as malicious and block it resulting
-        // in a node that appears to be in a coma.  Secondary ports are now
-        // randomized on startup.
-        if (_allowSecondaryPort) {
-            if (_secondaryPort) {
-                _ports[1] = _secondaryPort;
-            }
-            else {
-                _ports[1] = _getRandomPort(minPort, maxPort);
-            }
-        }
-#ifdef ZT_USE_MINIUPNPC
-        if (_allowPortMapping) {
-            // If we're running uPnP/NAT-PMP, bind a *third* port for that.
-            // We can't use the other two ports for that because some NATs
-            // do really funky stuff with ports that are explicitly mapped
-            // that breaks things.
-            maxPort = (_randomPortRangeEnd ? _randomPortRangeEnd : 65536);
-
-            if (_ports[1]) {
-                if (_tertiaryPort) {
-                    _ports[2] = _tertiaryPort;
+        else {
+            // Make sure we can use the primary port, and hunt for one if
+            // configured to do so.
+            const int portTrials = (_primaryPort == 0) ? 256 : 1;
+            for (int k = 0; k < portTrials; ++k) {
+                if (_primaryPort == 0) {
+                    unsigned int randp = 0;
+                    Utils::getSecureRandom(&randp, sizeof(randp));
+                    _primaryPort = (randp % (maxPort - minPort + 1)) + minPort;
+                }
+                if (_trialBind(_primaryPort)) {
+                    _ports[0] = _primaryPort;
+                    break;
                 }
                 else {
-                    _ports[2] = minPort + (_ports[0] % 40000);
-                    for (int i = 0;; ++i) {
-                        if (i > 1000) {
-                            _ports[2] = 0;
-                            break;
-                        }
-                        else if (++_ports[2] >= maxPort) {
-                            _ports[2] = minPort;
-                        }
-                        if (_trialBind(_ports[2])) {
-                            _tertiaryPort = _ports[2];
-                            break;
-                        }
+                    _primaryPort = 0;
+                }
+            }
+            if (_ports[0] == 0) {
+                Mutex::Lock _l(_termReason_m);
+                _termReason = ONE_UNRECOVERABLE_ERROR;
+                _fatalErrorMessage = "cannot bind to local control interface port";
+                return _termReason;
+            }
+
+            // A secondary port provides another NAT traversal option.
+            if (_allowSecondaryPort) {
+                if (_secondaryPort) {
+                    _ports[1] = _secondaryPort;
+                }
+                else {
+                    _ports[1] = _getRandomPort(minPort, maxPort);
+                }
+            }
+#ifdef ZT_USE_MINIUPNPC
+            if (_allowPortMapping) {
+                // If we're running uPnP/NAT-PMP, bind a third port for that.
+                // Some gateways behave badly when a port used for ordinary
+                // NAT traversal is also explicitly mapped.
+                maxPort = (_randomPortRangeEnd ? _randomPortRangeEnd : 65536);
+
+                if (_ports[1]) {
+                    if (_tertiaryPort) {
+                        _ports[2] = _tertiaryPort;
                     }
-                    if (_ports[2]) {
-                        char uniqueName[64] = { 0 };
-                        OSUtils::ztsnprintf(
-                            uniqueName,
-                            sizeof(uniqueName),
-                            "ZeroTier/%.10llx@%u",
-                            _node->address(),
-                            _ports[2]);
-                        _portMapper = new PortMapper(_ports[2], uniqueName);
+                    else {
+                        _ports[2] = minPort + (_ports[0] % 40000);
+                        for (int i = 0;; ++i) {
+                            if (i > 1000) {
+                                _ports[2] = 0;
+                                break;
+                            }
+                            else if (++_ports[2] >= maxPort) {
+                                _ports[2] = minPort;
+                            }
+                            if (_trialBind(_ports[2])) {
+                                _tertiaryPort = _ports[2];
+                                break;
+                            }
+                        }
+                        if (_ports[2]) {
+                            char uniqueName[64] = { 0 };
+                            OSUtils::ztsnprintf(
+                                uniqueName,
+                                sizeof(uniqueName),
+                                "ZeroTier/%.10llx@%u",
+                                _node->address(),
+                                _ports[2]);
+                            _portMapper = new PortMapper(_ports[2], uniqueName);
+                        }
                     }
                 }
             }
-        }
+            }
 #endif
+        }
+
+        }
 
         // Join existing networks in networks.d
         if (_allowNetworkCaching) {
@@ -406,7 +438,8 @@ NodeService::ReasonForTermination NodeService::run()
             if (_node->online()) {
                 lastOnline = now;
             }
-            else if ((_secondaryPort == 0) && ((now - lastOnline) > ZT_PATH_HEARTBEAT_PERIOD)) {
+            else if ((!_requestedPortCount) && (_secondaryPort == 0)
+                     && ((now - lastOnline) > ZT_PATH_HEARTBEAT_PERIOD)) {
                 _secondaryPort = _getRandomPort(minPort, maxPort);
                 lastBindRefresh = 0;
             }
@@ -416,9 +449,9 @@ NodeService::ReasonForTermination NodeService::run()
             // default)
             if (((now - lastBindRefresh) >= ZT_BINDER_REFRESH_PERIOD) || (restarted)) {
                 lastBindRefresh = now;
-                unsigned int p[3] = { 0 };
+                unsigned int p[4] = { 0 };
                 unsigned int pc = 0;
-                for (int i = 0; i < 3; ++i) {
+                for (int i = 0; i < 4; ++i) {
                     if (_ports[i]) {
                         p[pc++] = _ports[i];
                     }
@@ -654,7 +687,9 @@ void NodeService::phyOnDatagram(
         return;
     }
     ZTS_UNUSED_ARG(uptr);
-    ZTS_UNUSED_ARG(localAddr);
+    if (localAddr) {
+        recordPortPacket(reinterpret_cast<const InetAddress*>(localAddr)->port(), false);
+    }
     if ((len >= 16) && (reinterpret_cast<const InetAddress*>(from)->ipScope() == InetAddress::IP_SCOPE_GLOBAL))
         _lastDirectReceiveFromGlobal = OSUtils::now();
     const ZT_ResultCode rc = _node->processWirePacket(
@@ -1888,15 +1923,43 @@ int NodeService::nodeWirePacketSendFunction(
     // proxy fallback, which is slow.
 
     if ((localSocket != -1) && (localSocket != 0) && (_binder.isUdpSocketValid((PhySocket*)((uintptr_t)localSocket)))) {
+        PhySocket* const socket = (PhySocket*)((uintptr_t)localSocket);
         if ((ttl) && (addr->ss_family == AF_INET))
-            _phy.setIp4UdpTtl((PhySocket*)((uintptr_t)localSocket), ttl);
-        const bool r = _phy.udpSend((PhySocket*)((uintptr_t)localSocket), (const struct sockaddr*)addr, data, len);
+            _phy.setIp4UdpTtl(socket, ttl);
+        const bool r = _phy.udpSend(socket, (const struct sockaddr*)addr, data, len);
         if ((ttl) && (addr->ss_family == AF_INET))
-            _phy.setIp4UdpTtl((PhySocket*)((uintptr_t)localSocket), 255);
+            _phy.setIp4UdpTtl(socket, 255);
+        if (r) {
+            struct sockaddr_storage localAddress;
+            memset(&localAddress, 0, sizeof(localAddress));
+#if defined(_WIN32) || defined(_WIN64)
+            int localAddressLength = sizeof(localAddress);
+#else
+            socklen_t localAddressLength = sizeof(localAddress);
+#endif
+            if (getsockname(
+                    _phy.getDescriptor(socket),
+                    reinterpret_cast<struct sockaddr*>(&localAddress),
+                    &localAddressLength) == 0) {
+                recordPortPacket(reinterpret_cast<const InetAddress*>(&localAddress)->port(), true);
+            }
+        }
         return ((r) ? 0 : -1);
     }
     else {
-        return ((_binder.udpSendAll(_phy, addr, data, len, ttl)) ? 0 : -1);
+        return ((_binder.udpSendAll(
+                    _phy,
+                    addr,
+                    data,
+                    len,
+                    ttl,
+                    [this](unsigned int port, bool sent) {
+                        if (sent) {
+                            recordPortPacket(port, true);
+                        }
+                    }))
+                    ? 0
+                    : -1);
     }
 }
 
@@ -2184,6 +2247,54 @@ int NodeService::setPrimaryPort(unsigned short primaryPort)
     }
     _primaryPort = primaryPort;
     return ZTS_ERR_OK;
+}
+
+int NodeService::setPortCount(unsigned int portCount)
+{
+    Mutex::Lock _lr(_run_m);
+    if (_run) {
+        return ZTS_ERR_SERVICE;
+    }
+    if (portCount < 1 || portCount > 4) {
+        return ZTS_ERR_ARG;
+    }
+    _requestedPortCount = portCount;
+    return ZTS_ERR_OK;
+}
+
+int NodeService::getPortStats(zts_port_stats_t* stats, unsigned int* count)
+{
+    if (!stats || !count) {
+        return ZTS_ERR_ARG;
+    }
+    Mutex::Lock _l(_portStats_m);
+    *count = 0;
+    for (unsigned int i = 0; i < 4; ++i) {
+        if (!_ports[i]) {
+            continue;
+        }
+        stats[*count].port = (unsigned short)_ports[i];
+        stats[*count].packets_in = _portPacketsIn[i];
+        stats[*count].packets_out = _portPacketsOut[i];
+        ++(*count);
+    }
+    return ZTS_ERR_OK;
+}
+
+void NodeService::recordPortPacket(unsigned int port, bool outbound)
+{
+    Mutex::Lock _l(_portStats_m);
+    for (unsigned int i = 0; i < 4; ++i) {
+        if (_ports[i] == port && port != 0) {
+            if (outbound) {
+                ++_portPacketsOut[i];
+            }
+            else {
+                ++_portPacketsIn[i];
+            }
+            return;
+        }
+    }
 }
 
 int NodeService::setRandomPortRange(unsigned short startPort, unsigned short endPort)

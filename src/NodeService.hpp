@@ -157,6 +157,11 @@ class NodeService {
     unsigned int _primaryPort;
     unsigned int _secondaryPort;
     unsigned int _tertiaryPort;
+    unsigned int _requestedPortCount;
+    unsigned int _ports[4] = { 0 };
+    uint64_t _portPacketsIn[4] = { 0 };
+    uint64_t _portPacketsOut[4] = { 0 };
+    Mutex _portStats_m;
 
     unsigned int _randomPortRangeStart;
     unsigned int _randomPortRangeEnd;
@@ -178,21 +183,6 @@ class NodeService {
 
     std::vector<InetAddress> explicitBind;
 
-    /*
-     * To attempt to handle NAT/gateway craziness we use three local UDP
-     * ports:
-     *
-     * [0] is the normal/default port, usually 9993
-     * [1] is a port derived from our ZeroTier address
-     * [2] is a port computed from the normal/default for use with
-     * uPnP/NAT-PMP mappings
-     *
-     * [2] exists because on some gateways trying to do regular NAT-t
-     * interferes destructively with uPnP port mapping behavior in very
-     * weird buggy ways. It's only used if uPnP/NAT-PMP is enabled in this
-     * build.
-     */
-    unsigned int _ports[3] = { 0 };
     Binder _binder;
 
     // Time we last received a packet from a global address
@@ -426,6 +416,15 @@ class NodeService {
 
     /** Set the primary port */
     int setPrimaryPort(unsigned short primaryPort);
+
+    /** Set the number of listening UDP ports (1 through 4) */
+    int setPortCount(unsigned int portCount);
+
+    /** Copy packet statistics for configured listening ports */
+    int getPortStats(zts_port_stats_t* stats, unsigned int* count);
+
+    /** Record a physical UDP packet against one of the configured ports */
+    void recordPortPacket(unsigned int port, bool outbound);
 
     /** Set random range to select backup ports from */
     int setRandomPortRange(unsigned short startPort, unsigned short endPort);

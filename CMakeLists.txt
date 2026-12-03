@@ -320,6 +320,10 @@ if(BUILD_HOST_EXAMPLES)
         ${PROJ_DIR}/examples/c/statistics.c)
     target_link_libraries(statistics ${STATIC_LIB_NAME})
 
+    add_executable(port-statistics
+        ${PROJ_DIR}/examples/c/port-statistics.c)
+    target_link_libraries(port-statistics ${STATIC_LIB_NAME})
+
     add_executable(adhoc
         ${PROJ_DIR}/examples/c/adhoc.c)
     target_link_libraries(adhoc ${STATIC_LIB_NAME})
