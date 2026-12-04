@@ -1072,7 +1072,12 @@ void NodeService::nodeEventCallback(enum ZT_Event event, const void* metaData)
     ZTS_UNUSED_ARG(metaData);
 
     int event_code = 0;
-    _nodeIsOnline = (event == ZT_EVENT_ONLINE) ? true : false;
+    if (event == ZT_EVENT_ONLINE) {
+        _nodeIsOnline = true;
+    }
+    else if (event == ZT_EVENT_OFFLINE) {
+        _nodeIsOnline = false;
+    }
     _nodeId = _node ? _node->address() : 0x0;
 
     switch (event) {
