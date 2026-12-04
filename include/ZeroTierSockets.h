@@ -1953,9 +1953,10 @@ ZTS_API int ZTCALL zts_node_get_port_stats(zts_port_stats_t* stats, unsigned int
 /** Get recognized standalone-probe status for all candidate physical UDP ports. */
 ZTS_API int ZTCALL zts_node_get_port_probe_stats(zts_port_probe_stats_t* stats, unsigned int* count);
 
-/** Packet totals by source IP, ordered by packet count. A NULL array with zero capacity queries the required count. */
+/** Packet totals by source IP and UDP source port, ordered by packet count. A NULL array with zero capacity queries the required count. */
 typedef struct {
     char address[64];
+    unsigned short port;
     uint64_t packets;
     /** Whether this IP sent the recognized standalone probe marker */
     unsigned int probed;

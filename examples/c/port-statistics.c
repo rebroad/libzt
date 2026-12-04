@@ -15,6 +15,15 @@
 
 #define TEST_NETWORK_ID UINT64_C(0xe3918db4832a3056)
 #define SOURCE_INITIAL_CAPACITY 64
+#define FALLBACK_PORT_AWARE_IP "82.1.79.142"
+
+typedef struct {
+    char address[64];
+    unsigned short port;
+    uint64_t packets;
+    unsigned int probed;
+    uint64_t port_mask[4];
+} displayed_source_t;
 
 static const char* source_emoji[] = {
     "🐶", "🐱", "🐳", "🐧", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼",
@@ -118,6 +127,60 @@ static const char* source_marker(unsigned int index, char* fallback, size_t fall
     return fallback;
 }
 
+static int path_ip(const char* path, char* ip, size_t ip_size)
+{
+    const char* slash = path ? strrchr(path, '/') : NULL;
+    if (!slash || slash == path || (size_t)(slash - path) >= ip_size) return 0;
+    const size_t length = (size_t)(slash - path);
+    memcpy(ip, path, length);
+    ip[length] = '\0';
+    return 1;
+}
+
+static int find_shared_leaf_ip(char* ip, size_t ip_size)
+{
+    static const uint64_t leaf_ids[] = {
+        UINT64_C(0x1f5eb76bcf), UINT64_C(0xb992819903)
+    };
+    if (zts_core_lock_obtain() != ZTS_ERR_OK) return 0;
+
+    int found = 0;
+    const int first_count = zts_core_query_path_count(leaf_ids[0]);
+    const int second_count = zts_core_query_path_count(leaf_ids[1]);
+    for (int first = 0; !found && first < first_count; ++first) {
+        char first_path[128];
+        char first_ip[64];
+        if (zts_core_query_path(leaf_ids[0], (unsigned int)first, first_path, sizeof(first_path)) != ZTS_ERR_OK
+            || !path_ip(first_path, first_ip, sizeof(first_ip))) continue;
+        for (int second = 0; second < second_count; ++second) {
+            char second_path[128];
+            char second_ip[64];
+            if (zts_core_query_path(leaf_ids[1], (unsigned int)second, second_path, sizeof(second_path)) == ZTS_ERR_OK
+                && path_ip(second_path, second_ip, sizeof(second_ip))
+                && strcmp(first_ip, second_ip) == 0) {
+                snprintf(ip, ip_size, "%s", first_ip);
+                found = 1;
+                break;
+            }
+        }
+    }
+    zts_core_lock_release();
+    return found;
+}
+
+static int compare_source_packets(const void* left, const void* right)
+{
+    const displayed_source_t* a = (const displayed_source_t*)left;
+    const displayed_source_t* b = (const displayed_source_t*)right;
+    if (a->packets < b->packets) return 1;
+    if (a->packets > b->packets) return -1;
+    const int address_order = strcmp(a->address, b->address);
+    if (address_order) return address_order;
+    if (a->port < b->port) return -1;
+    if (a->port > b->port) return 1;
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     unsigned int range_size = 30;
@@ -201,39 +264,88 @@ int main(int argc, char** argv)
     else {
         printf("disabled\n");
     }
-    zts_port_source_stats_t* source_stats = NULL;
+    char port_aware_ip[64] = FALLBACK_PORT_AWARE_IP;
+    int port_aware_ip_autodetected = 0;
+    zts_port_source_stats_t* raw_sources = NULL;
+    unsigned int raw_source_capacity = 0;
+    displayed_source_t* source_stats = NULL;
     unsigned int source_capacity = 0;
     while (!stopping) {
+        char detected_ip[64];
+        if (find_shared_leaf_ip(detected_ip, sizeof(detected_ip))) {
+            snprintf(port_aware_ip, sizeof(port_aware_ip), "%s", detected_ip);
+            port_aware_ip_autodetected = 1;
+        }
+        else {
+            snprintf(port_aware_ip, sizeof(port_aware_ip), "%s", FALLBACK_PORT_AWARE_IP);
+            port_aware_ip_autodetected = 0;
+        }
         zts_port_stats_t stats[255] = { 0 };
         zts_port_probe_stats_t probe_stats[255] = { 0 };
         unsigned int count = 0;
         const int result = zts_node_get_port_stats(stats, &count);
         unsigned int probe_count = 0;
         const int probe_result = zts_node_get_port_probe_stats(probe_stats, &probe_count);
+        unsigned int raw_source_count = 0;
         unsigned int source_count = 0;
-        int source_result = zts_node_get_port_source_stats(NULL, 0, &source_count);
-        if (source_result == ZTS_ERR_OK && source_count > source_capacity) {
-            unsigned int new_capacity = source_capacity ? source_capacity : SOURCE_INITIAL_CAPACITY;
-            while (new_capacity < source_count && new_capacity <= UINT_MAX / 2) new_capacity *= 2;
-            if (new_capacity < source_count) new_capacity = source_count;
-            zts_port_source_stats_t* resized = (zts_port_source_stats_t*)realloc(source_stats, (size_t)new_capacity * sizeof(*source_stats));
+        int source_result = zts_node_get_port_source_stats(NULL, 0, &raw_source_count);
+        if (source_result == ZTS_ERR_OK && raw_source_count > raw_source_capacity) {
+            unsigned int new_capacity = raw_source_capacity ? raw_source_capacity : SOURCE_INITIAL_CAPACITY;
+            while (new_capacity < raw_source_count && new_capacity <= UINT_MAX / 2) new_capacity *= 2;
+            if (new_capacity < raw_source_count) new_capacity = raw_source_count;
+            zts_port_source_stats_t* resized = (zts_port_source_stats_t*)realloc(raw_sources, (size_t)new_capacity * sizeof(*raw_sources));
             if (!resized) {
-                fprintf(stderr, "Unable to allocate source-IP statistics\n");
+                fprintf(stderr, "Unable to allocate source endpoint statistics\n");
+                break;
+            }
+            raw_sources = resized;
+            raw_source_capacity = new_capacity;
+        }
+        if (source_result == ZTS_ERR_OK && raw_source_capacity) {
+            source_result = zts_node_get_port_source_stats(raw_sources, raw_source_capacity, &raw_source_count);
+            if (source_result == ZTS_ERR_OK && raw_source_count == raw_source_capacity) {
+                unsigned int required_count = 0;
+                source_result = zts_node_get_port_source_stats(NULL, 0, &required_count);
+                if (source_result == ZTS_ERR_OK && required_count > raw_source_capacity) {
+                    continue;
+                }
+            }
+        }
+        if (source_result == ZTS_ERR_OK && raw_source_count > source_capacity) {
+            unsigned int new_capacity = source_capacity ? source_capacity : SOURCE_INITIAL_CAPACITY;
+            while (new_capacity < raw_source_count && new_capacity <= UINT_MAX / 2) new_capacity *= 2;
+            if (new_capacity < raw_source_count) new_capacity = raw_source_count;
+            displayed_source_t* resized = (displayed_source_t*)realloc(source_stats, (size_t)new_capacity * sizeof(*source_stats));
+            if (!resized) {
+                fprintf(stderr, "Unable to allocate displayed source statistics\n");
                 break;
             }
             source_stats = resized;
             source_capacity = new_capacity;
         }
-        if (source_result == ZTS_ERR_OK && source_capacity) {
-            source_result = zts_node_get_port_source_stats(source_stats, source_capacity, &source_count);
-            if (source_result == ZTS_ERR_OK && source_count == source_capacity) {
-                unsigned int required_count = 0;
-                source_result = zts_node_get_port_source_stats(NULL, 0, &required_count);
-                if (source_result == ZTS_ERR_OK && required_count > source_capacity) {
-                    source_result = zts_node_get_port_source_stats(NULL, 0, &source_count);
-                    continue;
+        if (source_result == ZTS_ERR_OK) {
+            for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
+                const unsigned short displayed_port = strcmp(raw_sources[raw].address, port_aware_ip) == 0
+                    ? raw_sources[raw].port : 0;
+                unsigned int displayed = 0;
+                while (displayed < source_count
+                    && (strcmp(source_stats[displayed].address, raw_sources[raw].address) != 0
+                        || source_stats[displayed].port != displayed_port)) {
+                    ++displayed;
+                }
+                if (displayed == source_count) {
+                    memset(&source_stats[displayed], 0, sizeof(source_stats[displayed]));
+                    snprintf(source_stats[displayed].address, sizeof(source_stats[displayed].address), "%s", raw_sources[raw].address);
+                    source_stats[displayed].port = displayed_port;
+                    ++source_count;
+                }
+                source_stats[displayed].packets += raw_sources[raw].packets;
+                source_stats[displayed].probed |= raw_sources[raw].probed;
+                for (unsigned int mask = 0; mask < 4; ++mask) {
+                    source_stats[displayed].port_mask[mask] |= raw_sources[raw].port_mask[mask];
                 }
             }
+            qsort(source_stats, source_count, sizeof(*source_stats), compare_source_packets);
         }
         if (result != ZTS_ERR_OK || probe_result != ZTS_ERR_OK || source_result != ZTS_ERR_OK || probe_count != count) {
             fprintf(stderr, "Unable to read listening-port statistics: %d\n", result);
@@ -262,6 +374,9 @@ int main(int argc, char** argv)
                (unsigned long long)zts_node_get_id(),
                zts_node_is_online() ? "yes" : "no",
                zts_net_transport_is_ready(TEST_NETWORK_ID) ? "ready" : "waiting");
+        printf("Port-aware source: %s (%s)\n",
+               port_aware_ip,
+               port_aware_ip_autodetected ? "shared LEAF paths" : "fallback");
         unsigned int active_count = 0;
         for (unsigned int i = 0; i < count; ++i) {
             active_count += stats[i].state == ZTS_PORT_STATE_ACTIVE;
@@ -329,12 +444,19 @@ int main(int argc, char** argv)
             printf("\nSources by packet count:\n");
             for (unsigned int i = 0; i < source_count; ++i) {
                 char fallback_marker[24];
+                char source_name[96];
+                if (source_stats[i].port) {
+                    snprintf(source_name, sizeof(source_name), "%s/%u", source_stats[i].address, source_stats[i].port);
+                }
+                else {
+                    snprintf(source_name, sizeof(source_name), "%s", source_stats[i].address);
+                }
                 const char* highlight = source_stats[i].probed ? "\033[1;35m" : "";
                 const char* reset = source_stats[i].probed ? "\033[0m" : "";
                 printf("%s  %s  %-39s %llu packets%s%s\n",
                        highlight,
                        source_marker(i, fallback_marker, sizeof(fallback_marker)),
-                       source_stats[i].address,
+                       source_name,
                        (unsigned long long)source_stats[i].packets,
                        source_stats[i].probed ? "  probe" : "",
                        reset);
@@ -344,6 +466,7 @@ int main(int argc, char** argv)
         zts_util_delay(1000);
     }
 
+    free(raw_sources);
     free(source_stats);
 
     printf("Stopping libzt node\n");

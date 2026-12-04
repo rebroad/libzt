@@ -2476,12 +2476,14 @@ int NodeService::getPortSourceStats(zts_port_source_stats_t* stats, unsigned int
         *count = (unsigned int)_portSourcePackets.size();
         return ZTS_ERR_OK;
     }
-    std::vector<std::pair<std::string, PortSourceCounters>> sources(_portSourcePackets.begin(), _portSourcePackets.end());
+    std::vector<std::pair<std::pair<std::string, unsigned short>, PortSourceCounters>> sources(
+        _portSourcePackets.begin(), _portSourcePackets.end());
     std::sort(sources.begin(), sources.end(), [](const auto& a, const auto& b) { return a.second.packets > b.second.packets; });
     *count = 0;
     for (const auto& source : sources) {
         if (*count >= capacity) break;
-        snprintf(stats[*count].address, sizeof(stats[*count].address), "%s", source.first.c_str());
+        snprintf(stats[*count].address, sizeof(stats[*count].address), "%s", source.first.first.c_str());
+        stats[*count].port = source.first.second;
         stats[*count].packets = source.second.packets;
         stats[*count].probed = source.second.probed ? 1U : 0U;
         memcpy(stats[*count].port_mask, source.second.portMask, sizeof(stats[*count].port_mask));
@@ -2505,7 +2507,8 @@ void NodeService::recordPortPacket(unsigned int port, bool outbound, const struc
                     InetAddress source(probeSource);
                     char sourceIp[64] = { 0 };
                     source.toIpString(sourceIp);
-                    PortSourceCounters& sourceStats = _portSourcePackets[sourceIp];
+                    PortSourceCounters& sourceStats = _portSourcePackets[
+                        std::make_pair(std::string(sourceIp), (unsigned short)source.port())];
                     ++sourceStats.packets;
                     sourceStats.portMask[i / 64] |= UINT64_C(1) << (i % 64);
                     sourceStats.probed = sourceStats.probed || isProbe;

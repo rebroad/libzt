@@ -34,6 +34,7 @@
 #include <vector>
 #include <atomic>
 #include <map>
+#include <utility>
 
 #define ZTS_SERVICE_THREAD_NAME        "ZTServiceThread"
 #define ZTS_EVENT_CALLBACK_THREAD_NAME "ZTEventCallbackThread"
@@ -180,7 +181,7 @@ class NodeService {
         bool probed = false;
         uint64_t portMask[4] = { 0 };
     };
-    std::map<std::string, PortSourceCounters> _portSourcePackets;
+    std::map<std::pair<std::string, unsigned short>, PortSourceCounters> _portSourcePackets;
     std::atomic<bool> _portSetChanged{ false };
     Mutex _portStats_m;
 
