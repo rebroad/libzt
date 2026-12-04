@@ -9,10 +9,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <limits.h>
 #include <string.h>
 #include <time.h>
 
 #define TEST_NETWORK_ID UINT64_C(0xe3918db4832a3056)
+#define SOURCE_INITIAL_CAPACITY 64
+
+static const char* source_emoji[] = {
+    "🐶", "🐱", "🐳", "🐧", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼",
+    "🐋", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🙈", "🙉",
+    "🙊", "🐔", "🐦", "🐤", "🦆", "🦅", "🦉", "🦇", "🐺", "🐗",
+    "🐴", "🦄", "🐝", "🪱", "🐛", "🦋", "🐌", "🐞", "🐜", "🪰",
+    "🦟", "🦗", "🕷", "🦂", "🐢", "🐍", "🦎", "🦖", "🦕", "🐙",
+    "🦑", "🐬", "🐟", "🐠", "🐡", "🦈", "🦭", "🐊", "🦓", "🦍",
+    "🦧", "🐘", "🦛", "🦏", "🐪", "🐫", "🦒", "🦘", "🦬", "🐃",
+    "🐂", "🐄", "🐎", "🐖", "🐏", "🐑", "🦙", "🐐", "🦌", "🐕",
+    "🐩", "🦮", "🐈", "🐓", "🦃", "🦚", "🦜", "🦢", "🦩", "🕊"
+};
 
 static volatile sig_atomic_t stopping = 0;
 
@@ -94,6 +108,14 @@ static void format_last_seen(uint64_t timestamp_ms, char* output, size_t output_
     else {
         snprintf(output, output_size, "%lluh ago", (unsigned long long)(age_seconds / 3600));
     }
+}
+
+static const char* source_marker(unsigned int index, char* fallback, size_t fallback_size)
+{
+    const unsigned int emoji_count = sizeof(source_emoji) / sizeof(source_emoji[0]);
+    if (index < emoji_count) return source_emoji[index];
+    snprintf(fallback, fallback_size, "🔸%u", index + 1);
+    return fallback;
 }
 
 int main(int argc, char** argv)
@@ -179,6 +201,8 @@ int main(int argc, char** argv)
     else {
         printf("disabled\n");
     }
+    zts_port_source_stats_t* source_stats = NULL;
+    unsigned int source_capacity = 0;
     while (!stopping) {
         zts_port_stats_t stats[255] = { 0 };
         zts_port_probe_stats_t probe_stats[255] = { 0 };
@@ -186,7 +210,32 @@ int main(int argc, char** argv)
         const int result = zts_node_get_port_stats(stats, &count);
         unsigned int probe_count = 0;
         const int probe_result = zts_node_get_port_probe_stats(probe_stats, &probe_count);
-        if (result != ZTS_ERR_OK || probe_result != ZTS_ERR_OK || probe_count != count) {
+        unsigned int source_count = 0;
+        int source_result = zts_node_get_port_source_stats(NULL, 0, &source_count);
+        if (source_result == ZTS_ERR_OK && source_count > source_capacity) {
+            unsigned int new_capacity = source_capacity ? source_capacity : SOURCE_INITIAL_CAPACITY;
+            while (new_capacity < source_count && new_capacity <= UINT_MAX / 2) new_capacity *= 2;
+            if (new_capacity < source_count) new_capacity = source_count;
+            zts_port_source_stats_t* resized = (zts_port_source_stats_t*)realloc(source_stats, (size_t)new_capacity * sizeof(*source_stats));
+            if (!resized) {
+                fprintf(stderr, "Unable to allocate source-IP statistics\n");
+                break;
+            }
+            source_stats = resized;
+            source_capacity = new_capacity;
+        }
+        if (source_result == ZTS_ERR_OK && source_capacity) {
+            source_result = zts_node_get_port_source_stats(source_stats, source_capacity, &source_count);
+            if (source_result == ZTS_ERR_OK && source_count == source_capacity) {
+                unsigned int required_count = 0;
+                source_result = zts_node_get_port_source_stats(NULL, 0, &required_count);
+                if (source_result == ZTS_ERR_OK && required_count > source_capacity) {
+                    source_result = zts_node_get_port_source_stats(NULL, 0, &source_count);
+                    continue;
+                }
+            }
+        }
+        if (result != ZTS_ERR_OK || probe_result != ZTS_ERR_OK || source_result != ZTS_ERR_OK || probe_count != count) {
             fprintf(stderr, "Unable to read listening-port statistics: %d\n", result);
             break;
         }
@@ -227,10 +276,10 @@ int main(int argc, char** argv)
         }
         printf("\n");
         if (hit_counting) {
-            printf("%-10s %-10s %10s %14s %14s %-12s %-24s\n", "port", "state", "hits", "packets in", "packets out", "last seen", "probe source");
+            printf("%-10s %-10s %10s %14s %14s %-12s %-10s %-24s\n", "port", "state", "hits", "packets in", "packets out", "last seen", "source", "probe source");
         }
         else {
-            printf("%-10s %-10s %14s %14s %-12s %-24s\n", "port", "state", "packets in", "packets out", "last seen", "probe source");
+            printf("%-10s %-10s %14s %14s %-12s %-10s %-24s\n", "port", "state", "packets in", "packets out", "last seen", "source", "probe source");
         }
         for (unsigned int i = 0; i < count; ++i) {
             const unsigned int row = order[i];
@@ -249,8 +298,17 @@ int main(int argc, char** argv)
             }
             char last_seen[16];
             format_last_seen(probe_stats[row].last_seen_ms, last_seen, sizeof(last_seen));
+            char fallback_marker[24] = "-";
+            const char* marker = "-";
+            for (unsigned int source = 0; source < source_count; ++source) {
+                if (probe_stats[row].source_address[0]
+                    && strcmp(probe_stats[row].source_address, source_stats[source].address) == 0) {
+                    marker = source_marker(source, fallback_marker, sizeof(fallback_marker));
+                    break;
+                }
+            }
             if (hit_counting) {
-                printf("%s%-10u %-10s%s %10llu %14llu %14llu %-12s %-24.24s\n",
+                printf("%s%-10u %-10s%s %10llu %14llu %14llu %-12s %-10s %-24.24s\n",
                        color,
                        (unsigned int)stats[row].port,
                        state,
@@ -259,10 +317,11 @@ int main(int argc, char** argv)
                        (unsigned long long)stats[row].packets_in,
                        (unsigned long long)stats[row].packets_out,
                        last_seen,
+                       marker,
                        probe_stats[row].probe_source);
             }
             else {
-                printf("%s%-10u %-10s%s %14llu %14llu %-12s %-24.24s\n",
+                printf("%s%-10u %-10s%s %14llu %14llu %-12s %-10s %-24.24s\n",
                        color,
                        (unsigned int)stats[row].port,
                        state,
@@ -270,12 +329,25 @@ int main(int argc, char** argv)
                        (unsigned long long)stats[row].packets_in,
                        (unsigned long long)stats[row].packets_out,
                        last_seen,
+                       marker,
                        probe_stats[row].probe_source);
+            }
+        }
+        if (source_count) {
+            printf("\nSources by packet count:\n");
+            for (unsigned int i = 0; i < source_count; ++i) {
+                char fallback_marker[24];
+                printf("  %s  %-39s %llu packets\n",
+                       source_marker(i, fallback_marker, sizeof(fallback_marker)),
+                       source_stats[i].address,
+                       (unsigned long long)source_stats[i].packets);
             }
         }
         fflush(stdout);
         zts_util_delay(1000);
     }
+
+    free(source_stats);
 
     printf("Stopping libzt node\n");
     return zts_node_stop() == ZTS_ERR_OK ? 0 : 1;

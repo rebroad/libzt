@@ -18,6 +18,8 @@
  */
 
 #include <stdlib.h>
+#include <algorithm>
+#include <vector>
 
 #include "NodeService.hpp"
 
@@ -781,7 +783,8 @@ void NodeService::phyOnDatagram(
         recordPortPacket(
             localPort,
             false,
-            (isProbe && from) ? reinterpret_cast<const struct sockaddr_storage*>(from) : 0);
+            from ? reinterpret_cast<const struct sockaddr_storage*>(from) : 0,
+            isProbe);
     }
     if ((len >= 16) && (reinterpret_cast<const InetAddress*>(from)->ipScope() == InetAddress::IP_SCOPE_GLOBAL))
         _lastDirectReceiveFromGlobal = OSUtils::now();
@@ -2460,12 +2463,33 @@ int NodeService::getPortProbeStats(zts_port_probe_stats_t* stats, unsigned int* 
         stats[*count].probed = _portProbed[i] ? 1U : 0U;
         memcpy(stats[*count].probe_source, _portProbeSource[i], sizeof(stats[*count].probe_source));
         stats[*count].last_seen_ms = _portLastSeenMs[i];
+        memcpy(stats[*count].source_address, _portLastSource[i], sizeof(stats[*count].source_address));
         ++(*count);
     }
     return ZTS_ERR_OK;
 }
 
-void NodeService::recordPortPacket(unsigned int port, bool outbound, const struct sockaddr_storage* probeSource)
+int NodeService::getPortSourceStats(zts_port_source_stats_t* stats, unsigned int capacity, unsigned int* count)
+{
+    if (!count || (!stats && capacity)) return ZTS_ERR_ARG;
+    Mutex::Lock _l(_portStats_m);
+    if (!stats) {
+        *count = (unsigned int)_portSourcePackets.size();
+        return ZTS_ERR_OK;
+    }
+    std::vector<std::pair<std::string, uint64_t>> sources(_portSourcePackets.begin(), _portSourcePackets.end());
+    std::sort(sources.begin(), sources.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    *count = 0;
+    for (const auto& source : sources) {
+        if (*count >= capacity) break;
+        snprintf(stats[*count].address, sizeof(stats[*count].address), "%s", source.first.c_str());
+        stats[*count].packets = source.second;
+        ++(*count);
+    }
+    return ZTS_ERR_OK;
+}
+
+void NodeService::recordPortPacket(unsigned int port, bool outbound, const struct sockaddr_storage* probeSource, bool isProbe)
 {
     Mutex::Lock _l(_portStats_m);
     for (unsigned int i = 0; i < _portPoolSize; ++i) {
@@ -2476,7 +2500,14 @@ void NodeService::recordPortPacket(unsigned int port, bool outbound, const struc
             else {
                 ++_portPacketsIn[i];
                 _portLastSeenMs[i] = (uint64_t)OSUtils::now();
-                if (probeSource && _portStates[i] == ZTS_PORT_STATE_ACTIVE) {
+                if (probeSource) {
+                    InetAddress source(probeSource);
+                    char sourceIp[64] = { 0 };
+                    source.toIpString(sourceIp);
+                    ++_portSourcePackets[sourceIp];
+                    snprintf(_portLastSource[i], sizeof(_portLastSource[i]), "%s", sourceIp);
+                }
+                if (isProbe && probeSource && _portStates[i] == ZTS_PORT_STATE_ACTIVE) {
                     _portProbed[i] = true;
                     InetAddress(probeSource).toString(_portProbeSource[i]);
                 }

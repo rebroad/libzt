@@ -173,7 +173,9 @@ class NodeService {
     uint64_t _portHitsSinceActivation[255] = { 0 };
     bool _portProbed[255] = { false };
     char _portProbeSource[255][64] = { { 0 } };
+    char _portLastSource[255][64] = { { 0 } };
     uint64_t _portLastSeenMs[255] = { 0 };
+    std::map<std::string, uint64_t> _portSourcePackets;
     std::atomic<bool> _portSetChanged{ false };
     Mutex _portStats_m;
 
@@ -446,9 +448,10 @@ class NodeService {
     /** Copy packet statistics for configured listening ports */
     int getPortStats(zts_port_stats_t* stats, unsigned int* count);
     int getPortProbeStats(zts_port_probe_stats_t* stats, unsigned int* count);
+    int getPortSourceStats(zts_port_source_stats_t* stats, unsigned int capacity, unsigned int* count);
 
     /** Record a physical UDP packet against one of the configured ports */
-    void recordPortPacket(unsigned int port, bool outbound, const struct sockaddr_storage* probeSource = 0);
+    void recordPortPacket(unsigned int port, bool outbound, const struct sockaddr_storage* probeSource = 0, bool isProbe = false);
 
     /** Set random range to select backup ports from */
     int setRandomPortRange(unsigned short startPort, unsigned short endPort);

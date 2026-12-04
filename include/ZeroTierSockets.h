@@ -1936,6 +1936,8 @@ typedef struct {
     unsigned int probed;
     /** Source address of the most recent recognized probe, or empty when not probed */
     char probe_source[64];
+    /** IP address of the most recent datagram, or empty when none */
+    char source_address[64];
     /** Epoch timestamp in milliseconds of the latest incoming datagram, or zero if none */
     uint64_t last_seen_ms;
 } zts_port_probe_stats_t;
@@ -1952,6 +1954,13 @@ ZTS_API int ZTCALL zts_node_get_port_stats(zts_port_stats_t* stats, unsigned int
 
 /** Get recognized standalone-probe status for all candidate physical UDP ports. */
 ZTS_API int ZTCALL zts_node_get_port_probe_stats(zts_port_probe_stats_t* stats, unsigned int* count);
+
+/** Packet totals by source IP, ordered by packet count. A NULL array with zero capacity queries the required count. */
+typedef struct {
+    char address[64];
+    uint64_t packets;
+} zts_port_source_stats_t;
+ZTS_API int ZTCALL zts_node_get_port_source_stats(zts_port_source_stats_t* stats, unsigned int capacity, unsigned int* count);
 
 /**
  * @brief Get all statistical counters for all protocols and levels.
