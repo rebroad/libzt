@@ -22,6 +22,7 @@
 #define TEST_NETWORK_ID UINT64_C(0xe3918db4832a3056)
 #define SOURCE_INITIAL_CAPACITY 64
 #define PEER_ENDPOINT_CAPACITY 32768
+#define PEER_ID_CAPACITY 8192
 #define FALLBACK_PORT_AWARE_IP "82.1.79.142"
 
 typedef struct {
@@ -46,6 +47,7 @@ static const char* source_emoji[] = {
 };
 
 static volatile sig_atomic_t stopping = 0;
+static int parse_uint64(const char* text, uint64_t* value);
 
 typedef struct {
     char address[64];
@@ -56,26 +58,9 @@ typedef struct {
 static peer_endpoint_t peer_endpoints[PEER_ENDPOINT_CAPACITY];
 static unsigned int peer_endpoint_count = 0;
 static pthread_mutex_t peer_endpoints_mutex = PTHREAD_MUTEX_INITIALIZER;
-
-static int format_peer_endpoint(const zts_path_t* path, char* address,
-                                size_t address_size, unsigned short* port)
-{
-    const struct zts_sockaddr* sa = (const struct zts_sockaddr*)&path->address;
-    if (path->expired) return 0;
-    if (sa->sa_family == ZTS_AF_INET) {
-        const struct zts_sockaddr_in* in4 = (const struct zts_sockaddr_in*)sa;
-        if (!zts_inet_ntop(ZTS_AF_INET, &in4->sin_addr, address, (unsigned int)address_size)) return 0;
-        *port = ntohs(in4->sin_port);
-        return 1;
-    }
-    if (sa->sa_family == ZTS_AF_INET6) {
-        const struct zts_sockaddr_in6* in6 = (const struct zts_sockaddr_in6*)sa;
-        if (!zts_inet_ntop(ZTS_AF_INET6, &in6->sin6_addr, address, (unsigned int)address_size)) return 0;
-        *port = ntohs(in6->sin6_port);
-        return 1;
-    }
-    return 0;
-}
+static uint64_t peer_ids[PEER_ID_CAPACITY];
+static unsigned int peer_id_count = 0;
+static pthread_mutex_t peer_ids_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static void on_zts_event(void* message)
 {
@@ -87,25 +72,13 @@ static void on_zts_event(void* message)
             && event->event_code != ZTS_EVENT_PEER_PATH_DISCOVERED
             && event->event_code != ZTS_EVENT_PEER_PATH_DEAD)) return;
 
-    pthread_mutex_lock(&peer_endpoints_mutex);
-    unsigned int kept = 0;
-    for (unsigned int i = 0; i < peer_endpoint_count; ++i) {
-        if (peer_endpoints[i].peer_id != event->peer->peer_id) {
-            if (kept != i) peer_endpoints[kept] = peer_endpoints[i];
-            ++kept;
-        }
+    pthread_mutex_lock(&peer_ids_mutex);
+    unsigned int i = 0;
+    while (i < peer_id_count && peer_ids[i] != event->peer->peer_id) ++i;
+    if (i == peer_id_count && peer_id_count < PEER_ID_CAPACITY) {
+        peer_ids[peer_id_count++] = event->peer->peer_id;
     }
-    peer_endpoint_count = kept;
-    for (unsigned int i = 0; i < event->peer->path_count
-         && peer_endpoint_count < PEER_ENDPOINT_CAPACITY; ++i) {
-        peer_endpoint_t* endpoint = &peer_endpoints[peer_endpoint_count];
-        if (format_peer_endpoint(&event->peer->paths[i], endpoint->address,
-                                 sizeof(endpoint->address), &endpoint->port)) {
-            endpoint->peer_id = event->peer->peer_id;
-            ++peer_endpoint_count;
-        }
-    }
-    pthread_mutex_unlock(&peer_endpoints_mutex);
+    pthread_mutex_unlock(&peer_ids_mutex);
 }
 
 static uint64_t matching_peer_id(const char* address, unsigned short port)
@@ -121,6 +94,56 @@ static uint64_t matching_peer_id(const char* address, unsigned short port)
     }
     pthread_mutex_unlock(&peer_endpoints_mutex);
     return peer_id;
+}
+
+static int parse_path_endpoint(const char* path, char* address,
+                               size_t address_size, unsigned short* port)
+{
+    const char* slash = path ? strrchr(path, '/') : NULL;
+    if (!slash || slash == path || (size_t)(slash - path) >= address_size) return 0;
+    uint64_t parsed_port = 0;
+    if (!parse_uint64(slash + 1, &parsed_port) || parsed_port > 65535) return 0;
+    const size_t address_length = (size_t)(slash - path);
+    memcpy(address, path, address_length);
+    address[address_length] = '\0';
+    *port = (unsigned short)parsed_port;
+    return 1;
+}
+
+static void refresh_peer_endpoints(void)
+{
+    static uint64_t peer_ids_snapshot[PEER_ID_CAPACITY];
+    static peer_endpoint_t refreshed[PEER_ENDPOINT_CAPACITY];
+    unsigned int peer_count = 0;
+    unsigned int refreshed_count = 0;
+
+    pthread_mutex_lock(&peer_ids_mutex);
+    peer_count = peer_id_count;
+    memcpy(peer_ids_snapshot, peer_ids, (size_t)peer_count * sizeof(peer_ids[0]));
+    pthread_mutex_unlock(&peer_ids_mutex);
+
+    if (zts_core_lock_obtain() == ZTS_ERR_OK) {
+        for (unsigned int peer = 0; peer < peer_count && refreshed_count < PEER_ENDPOINT_CAPACITY; ++peer) {
+            const int path_count = zts_core_query_path_count(peer_ids_snapshot[peer]);
+            for (int path_index = 0; path_index < path_count && refreshed_count < PEER_ENDPOINT_CAPACITY; ++path_index) {
+                char path[128];
+                peer_endpoint_t* endpoint = &refreshed[refreshed_count];
+                if (zts_core_query_path(peer_ids_snapshot[peer], (unsigned int)path_index,
+                                        path, sizeof(path)) == ZTS_ERR_OK
+                    && parse_path_endpoint(path, endpoint->address,
+                                           sizeof(endpoint->address), &endpoint->port)) {
+                    endpoint->peer_id = peer_ids_snapshot[peer];
+                    ++refreshed_count;
+                }
+            }
+        }
+        zts_core_lock_release();
+    }
+
+    pthread_mutex_lock(&peer_endpoints_mutex);
+    memcpy(peer_endpoints, refreshed, (size_t)refreshed_count * sizeof(peer_endpoints[0]));
+    peer_endpoint_count = refreshed_count;
+    pthread_mutex_unlock(&peer_endpoints_mutex);
 }
 
 static int parse_uint64(const char* text, uint64_t* value)
@@ -371,6 +394,7 @@ int main(int argc, char** argv)
             snprintf(port_aware_ip, sizeof(port_aware_ip), "%s", FALLBACK_PORT_AWARE_IP);
             port_aware_ip_autodetected = 0;
         }
+        refresh_peer_endpoints();
         zts_port_stats_t stats[255] = { 0 };
         zts_port_probe_stats_t probe_stats[255] = { 0 };
         unsigned int count = 0;
