@@ -2463,7 +2463,6 @@ int NodeService::getPortProbeStats(zts_port_probe_stats_t* stats, unsigned int* 
         stats[*count].probed = _portProbed[i] ? 1U : 0U;
         memcpy(stats[*count].probe_source, _portProbeSource[i], sizeof(stats[*count].probe_source));
         stats[*count].last_seen_ms = _portLastSeenMs[i];
-        memcpy(stats[*count].source_address, _portLastSource[i], sizeof(stats[*count].source_address));
         ++(*count);
     }
     return ZTS_ERR_OK;
@@ -2477,13 +2476,15 @@ int NodeService::getPortSourceStats(zts_port_source_stats_t* stats, unsigned int
         *count = (unsigned int)_portSourcePackets.size();
         return ZTS_ERR_OK;
     }
-    std::vector<std::pair<std::string, uint64_t>> sources(_portSourcePackets.begin(), _portSourcePackets.end());
-    std::sort(sources.begin(), sources.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::vector<std::pair<std::string, PortSourceCounters>> sources(_portSourcePackets.begin(), _portSourcePackets.end());
+    std::sort(sources.begin(), sources.end(), [](const auto& a, const auto& b) { return a.second.packets > b.second.packets; });
     *count = 0;
     for (const auto& source : sources) {
         if (*count >= capacity) break;
         snprintf(stats[*count].address, sizeof(stats[*count].address), "%s", source.first.c_str());
-        stats[*count].packets = source.second;
+        stats[*count].packets = source.second.packets;
+        stats[*count].probed = source.second.probed ? 1U : 0U;
+        memcpy(stats[*count].port_mask, source.second.portMask, sizeof(stats[*count].port_mask));
         ++(*count);
     }
     return ZTS_ERR_OK;
@@ -2504,8 +2505,10 @@ void NodeService::recordPortPacket(unsigned int port, bool outbound, const struc
                     InetAddress source(probeSource);
                     char sourceIp[64] = { 0 };
                     source.toIpString(sourceIp);
-                    ++_portSourcePackets[sourceIp];
-                    snprintf(_portLastSource[i], sizeof(_portLastSource[i]), "%s", sourceIp);
+                    PortSourceCounters& sourceStats = _portSourcePackets[sourceIp];
+                    ++sourceStats.packets;
+                    sourceStats.portMask[i / 64] |= UINT64_C(1) << (i % 64);
+                    sourceStats.probed = sourceStats.probed || isProbe;
                 }
                 if (isProbe && probeSource && _portStates[i] == ZTS_PORT_STATE_ACTIVE) {
                     _portProbed[i] = true;

@@ -276,10 +276,10 @@ int main(int argc, char** argv)
         }
         printf("\n");
         if (hit_counting) {
-            printf("%-10s %-10s %10s %14s %14s %-12s %-10s %-24s\n", "port", "state", "hits", "packets in", "packets out", "last seen", "source", "probe source");
+            printf("%-10s %-10s %10s %14s %14s %-12s %s\n", "port", "state", "hits", "packets in", "packets out", "last seen", "sources");
         }
         else {
-            printf("%-10s %-10s %14s %14s %-12s %-10s %-24s\n", "port", "state", "packets in", "packets out", "last seen", "source", "probe source");
+            printf("%-10s %-10s %14s %14s %-12s %s\n", "port", "state", "packets in", "packets out", "last seen", "sources");
         }
         for (unsigned int i = 0; i < count; ++i) {
             const unsigned int row = order[i];
@@ -298,17 +298,8 @@ int main(int argc, char** argv)
             }
             char last_seen[16];
             format_last_seen(probe_stats[row].last_seen_ms, last_seen, sizeof(last_seen));
-            char fallback_marker[24] = "-";
-            const char* marker = "-";
-            for (unsigned int source = 0; source < source_count; ++source) {
-                if (probe_stats[row].source_address[0]
-                    && strcmp(probe_stats[row].source_address, source_stats[source].address) == 0) {
-                    marker = source_marker(source, fallback_marker, sizeof(fallback_marker));
-                    break;
-                }
-            }
             if (hit_counting) {
-                printf("%s%-10u %-10s%s %10llu %14llu %14llu %-12s %-10s %-24.24s\n",
+                printf("%s%-10u %-10s%s %10llu %14llu %14llu %-12s ",
                        color,
                        (unsigned int)stats[row].port,
                        state,
@@ -316,31 +307,43 @@ int main(int argc, char** argv)
                        (unsigned long long)stats[row].hits_since_activation,
                        (unsigned long long)stats[row].packets_in,
                        (unsigned long long)stats[row].packets_out,
-                       last_seen,
-                       marker,
-                       probe_stats[row].probe_source);
+                       last_seen);
             }
             else {
-                printf("%s%-10u %-10s%s %14llu %14llu %-12s %-10s %-24.24s\n",
+                printf("%s%-10u %-10s%s %14llu %14llu %-12s ",
                        color,
                        (unsigned int)stats[row].port,
                        state,
                        reset,
                        (unsigned long long)stats[row].packets_in,
                        (unsigned long long)stats[row].packets_out,
-                       last_seen,
-                       marker,
-                       probe_stats[row].probe_source);
+                       last_seen);
             }
+            int has_source = 0;
+            for (unsigned int source = 0; source < source_count; ++source) {
+                if (source_stats[source].port_mask[row / 64] & (UINT64_C(1) << (row % 64))) {
+                    char fallback_marker[24];
+                    if (has_source) printf(" ");
+                    printf("%s", source_marker(source, fallback_marker, sizeof(fallback_marker)));
+                    has_source = 1;
+                }
+            }
+            if (!has_source) printf("-");
+            printf("\n");
         }
         if (source_count) {
             printf("\nSources by packet count:\n");
             for (unsigned int i = 0; i < source_count; ++i) {
                 char fallback_marker[24];
-                printf("  %s  %-39s %llu packets\n",
+                const char* highlight = source_stats[i].probed ? "\033[1;35m" : "";
+                const char* reset = source_stats[i].probed ? "\033[0m" : "";
+                printf("%s  %s  %-39s %llu packets%s%s\n",
+                       highlight,
                        source_marker(i, fallback_marker, sizeof(fallback_marker)),
                        source_stats[i].address,
-                       (unsigned long long)source_stats[i].packets);
+                       (unsigned long long)source_stats[i].packets,
+                       source_stats[i].probed ? "  probe" : "",
+                       reset);
             }
         }
         fflush(stdout);

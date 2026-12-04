@@ -1936,8 +1936,6 @@ typedef struct {
     unsigned int probed;
     /** Source address of the most recent recognized probe, or empty when not probed */
     char probe_source[64];
-    /** IP address of the most recent datagram, or empty when none */
-    char source_address[64];
     /** Epoch timestamp in milliseconds of the latest incoming datagram, or zero if none */
     uint64_t last_seen_ms;
 } zts_port_probe_stats_t;
@@ -1959,6 +1957,10 @@ ZTS_API int ZTCALL zts_node_get_port_probe_stats(zts_port_probe_stats_t* stats, 
 typedef struct {
     char address[64];
     uint64_t packets;
+    /** Whether this IP sent the recognized standalone probe marker */
+    unsigned int probed;
+    /** Candidate-port indexes (0-254) this source IP has sent to */
+    uint64_t port_mask[4];
 } zts_port_source_stats_t;
 ZTS_API int ZTCALL zts_node_get_port_source_stats(zts_port_source_stats_t* stats, unsigned int capacity, unsigned int* count);
 
