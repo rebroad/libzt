@@ -78,16 +78,28 @@ static void on_zts_event(void* message)
 static uint64_t matching_peer_id(const char* address, unsigned short port)
 {
     uint64_t peer_id = 0;
+    uint64_t port_peer_id = 0;
+    int port_is_ambiguous = 0;
     pthread_mutex_lock(&peer_endpoints_mutex);
     for (unsigned int i = 0; i < peer_endpoint_count; ++i) {
-        if (peer_endpoints[i].port == port
-            && strcmp(peer_endpoints[i].address, address) == 0) {
+        if (peer_endpoints[i].port != port) {
+            continue;
+        }
+        if (strcmp(peer_endpoints[i].address, address) == 0) {
             peer_id = peer_endpoints[i].peer_id;
             break;
         }
+        if (!port_peer_id) {
+            port_peer_id = peer_endpoints[i].peer_id;
+        } else if (port_peer_id != peer_endpoints[i].peer_id) {
+            port_is_ambiguous = 1;
+        }
     }
     pthread_mutex_unlock(&peer_endpoints_mutex);
-    return peer_id;
+    if (peer_id) {
+        return peer_id;
+    }
+    return port_is_ambiguous ? 0 : port_peer_id;
 }
 
 static int parse_path_endpoint(const char* path, char* address,
