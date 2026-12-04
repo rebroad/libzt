@@ -54,8 +54,8 @@ int main(int argc, char** argv)
         uint64_t parsed_active = 0;
         if (!parse_uint64(argv[1], &parsed_range) || parsed_range < 1 || parsed_range > 255
             || !parse_uint64(argv[2], &parsed_active) || parsed_active < 1 || parsed_active > parsed_range
-            || !parse_uint64(argv[3], &port_hits) || !port_hits) {
-            fprintf(stderr, "Expected RANGE_SIZE 1-255, ACTIVE_PORTS 1-RANGE_SIZE, and PORT_HITS greater than 0\n");
+            || !parse_uint64(argv[3], &port_hits)) {
+            fprintf(stderr, "Expected RANGE_SIZE 1-255, ACTIVE_PORTS 1-RANGE_SIZE, and PORT_HITS 0 or greater\n");
             return 2;
         }
         range_size = (unsigned int)parsed_range;
@@ -95,10 +95,15 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    printf("Port rotation: range=%u active-limit=%u port-hits=%llu\n",
-           range_size,
-           active_ports,
-           (unsigned long long)port_hits);
+    const int hit_counting = port_hits > 0 && active_ports < range_size;
+    printf("Port rotation: range=%u active-limit=%u port-hits=",
+           range_size, active_ports);
+    if (hit_counting) {
+        printf("%llu\n", (unsigned long long)port_hits);
+    }
+    else {
+        printf("disabled\n");
+    }
     while (!stopping) {
         zts_port_stats_t stats[255] = { 0 };
         unsigned int count = 0;
@@ -119,11 +124,21 @@ int main(int argc, char** argv)
         for (unsigned int i = 0; i < count; ++i) {
             active_count += stats[i].state == ZTS_PORT_STATE_ACTIVE;
         }
-        printf("Ports active: %u/%u | rotate after %llu incoming packets per activation\n",
-               active_count,
-               active_ports,
-               (unsigned long long)port_hits);
-        printf("%-10s %-10s %10s %14s %14s\n", "port", "state", "hits", "packets in", "packets out");
+        printf("Ports active: %u/%u", active_count, active_ports);
+        if (hit_counting) {
+            printf(" | rotate after %llu incoming packets per activation",
+                   (unsigned long long)port_hits);
+        }
+        else {
+            printf(" | rotation disabled");
+        }
+        printf("\n");
+        if (hit_counting) {
+            printf("%-10s %-10s %10s %14s %14s\n", "port", "state", "hits", "packets in", "packets out");
+        }
+        else {
+            printf("%-10s %-10s %14s %14s\n", "port", "state", "packets in", "packets out");
+        }
         for (unsigned int i = 0; i < count; ++i) {
             const char* color = "";
             const char* reset = "";
@@ -138,14 +153,25 @@ int main(int argc, char** argv)
                 reset = "\033[0m";
                 state = "stolen";
             }
-            printf("%s%-10u %-10s%s %10llu %14llu %14llu\n",
-                   color,
-                   (unsigned int)stats[i].port,
-                   state,
-                   reset,
-                   (unsigned long long)stats[i].hits_since_activation,
-                   (unsigned long long)stats[i].packets_in,
-                   (unsigned long long)stats[i].packets_out);
+            if (hit_counting) {
+                printf("%s%-10u %-10s%s %10llu %14llu %14llu\n",
+                       color,
+                       (unsigned int)stats[i].port,
+                       state,
+                       reset,
+                       (unsigned long long)stats[i].hits_since_activation,
+                       (unsigned long long)stats[i].packets_in,
+                       (unsigned long long)stats[i].packets_out);
+            }
+            else {
+                printf("%s%-10u %-10s%s %14llu %14llu\n",
+                       color,
+                       (unsigned int)stats[i].port,
+                       state,
+                       reset,
+                       (unsigned long long)stats[i].packets_in,
+                       (unsigned long long)stats[i].packets_out);
+            }
         }
         fflush(stdout);
         zts_util_delay(1000);

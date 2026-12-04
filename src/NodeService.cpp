@@ -291,7 +291,7 @@ NodeService::ReasonForTermination NodeService::run()
             }
             _portPoolSize = rangeSize;
             _activePortLimit = _requestedActivePortCount;
-            _portHitThreshold = _requestedPortHits;
+            _portHitThreshold = (_requestedActivePortCount < rangeSize) ? _requestedPortHits : 0;
             for (unsigned int i = 0; i < _portPoolSize; ++i) {
                 _ports[i] = startPort + i;
                 _portStates[i] = ZTS_PORT_STATE_INACTIVE;
@@ -2358,7 +2358,7 @@ int NodeService::setPortRotation(unsigned int rangeSize, unsigned int activePort
     if (_run) {
         return ZTS_ERR_SERVICE;
     }
-    if (rangeSize < 1 || rangeSize > 255 || activePortCount < 1 || activePortCount > rangeSize || !portHits) {
+    if (rangeSize < 1 || rangeSize > 255 || activePortCount < 1 || activePortCount > rangeSize) {
         return ZTS_ERR_ARG;
     }
     _requestedPortCount = 0;

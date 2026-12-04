@@ -1373,7 +1373,8 @@ ZTS_API int ZTCALL zts_init_set_port_count(unsigned int port_count);
  *
  * @param range_size Number of candidate ports in the range (1 through 255)
  * @param active_port_count Maximum simultaneously active ports (1 through range_size)
- * @param port_hits Positive incoming datagram threshold per activation before rotation
+ * @param port_hits Incoming datagram threshold per activation before rotation; zero disables
+ *     hit counting and rotation. Rotation is also disabled when active_port_count equals range_size.
  * @return `ZTS_ERR_OK` on success, `ZTS_ERR_ARG` if the range or counts are invalid.
  */
 ZTS_API int ZTCALL zts_init_set_port_rotation(unsigned int range_size,
