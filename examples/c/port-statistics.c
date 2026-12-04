@@ -13,17 +13,11 @@
 #include <string.h>
 #include <time.h>
 #include <pthread.h>
-#ifdef _WIN32
-#include <winsock2.h>
-#else
-#include <arpa/inet.h>
-#endif
 
 #define TEST_NETWORK_ID UINT64_C(0xe3918db4832a3056)
 #define SOURCE_INITIAL_CAPACITY 64
 #define PEER_ENDPOINT_CAPACITY 32768
 #define PEER_ID_CAPACITY 8192
-#define FALLBACK_PORT_AWARE_IP "82.1.79.142"
 
 typedef struct {
     char address[64];
@@ -234,47 +228,6 @@ static const char* source_marker(unsigned int index, char* fallback, size_t fall
     return fallback;
 }
 
-static int path_ip(const char* path, char* ip, size_t ip_size)
-{
-    const char* slash = path ? strrchr(path, '/') : NULL;
-    if (!slash || slash == path || (size_t)(slash - path) >= ip_size) return 0;
-    const size_t length = (size_t)(slash - path);
-    memcpy(ip, path, length);
-    ip[length] = '\0';
-    return 1;
-}
-
-static int find_shared_leaf_ip(char* ip, size_t ip_size)
-{
-    static const uint64_t leaf_ids[] = {
-        UINT64_C(0x1f5eb76bcf), UINT64_C(0xb992819903)
-    };
-    if (zts_core_lock_obtain() != ZTS_ERR_OK) return 0;
-
-    int found = 0;
-    const int first_count = zts_core_query_path_count(leaf_ids[0]);
-    const int second_count = zts_core_query_path_count(leaf_ids[1]);
-    for (int first = 0; !found && first < first_count; ++first) {
-        char first_path[128];
-        char first_ip[64];
-        if (zts_core_query_path(leaf_ids[0], (unsigned int)first, first_path, sizeof(first_path)) != ZTS_ERR_OK
-            || !path_ip(first_path, first_ip, sizeof(first_ip))) continue;
-        for (int second = 0; second < second_count; ++second) {
-            char second_path[128];
-            char second_ip[64];
-            if (zts_core_query_path(leaf_ids[1], (unsigned int)second, second_path, sizeof(second_path)) == ZTS_ERR_OK
-                && path_ip(second_path, second_ip, sizeof(second_ip))
-                && strcmp(first_ip, second_ip) == 0) {
-                snprintf(ip, ip_size, "%s", first_ip);
-                found = 1;
-                break;
-            }
-        }
-    }
-    zts_core_lock_release();
-    return found;
-}
-
 static int compare_source_packets(const void* left, const void* right)
 {
     const displayed_source_t* a = (const displayed_source_t*)left;
@@ -378,22 +331,11 @@ int main(int argc, char** argv)
     else {
         printf("disabled\n");
     }
-    char port_aware_ip[64] = FALLBACK_PORT_AWARE_IP;
-    int port_aware_ip_autodetected = 0;
     zts_port_source_stats_t* raw_sources = NULL;
     unsigned int raw_source_capacity = 0;
     displayed_source_t* source_stats = NULL;
     unsigned int source_capacity = 0;
     while (!stopping) {
-        char detected_ip[64];
-        if (find_shared_leaf_ip(detected_ip, sizeof(detected_ip))) {
-            snprintf(port_aware_ip, sizeof(port_aware_ip), "%s", detected_ip);
-            port_aware_ip_autodetected = 1;
-        }
-        else {
-            snprintf(port_aware_ip, sizeof(port_aware_ip), "%s", FALLBACK_PORT_AWARE_IP);
-            port_aware_ip_autodetected = 0;
-        }
         refresh_peer_endpoints();
         zts_port_stats_t stats[255] = { 0 };
         zts_port_probe_stats_t probe_stats[255] = { 0 };
@@ -441,8 +383,7 @@ int main(int argc, char** argv)
         if (source_result == ZTS_ERR_OK) {
             for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
                 const uint64_t peer_id = matching_peer_id(raw_sources[raw].address, raw_sources[raw].port);
-                const unsigned short displayed_port = peer_id ? 0
-                    : (strcmp(raw_sources[raw].address, port_aware_ip) == 0 ? raw_sources[raw].port : 0);
+                const unsigned short displayed_port = peer_id ? 0 : raw_sources[raw].port;
                 unsigned int displayed = 0;
                 while (displayed < source_count
                     && (strcmp(source_stats[displayed].address, raw_sources[raw].address) != 0
@@ -492,9 +433,6 @@ int main(int argc, char** argv)
                (unsigned long long)zts_node_get_id(),
                zts_node_is_online() ? "yes" : "no",
                zts_net_transport_is_ready(TEST_NETWORK_ID) ? "ready" : "waiting");
-        printf("Port-aware source: %s (%s)\n",
-               port_aware_ip,
-               port_aware_ip_autodetected ? "shared LEAF paths" : "fallback");
         unsigned int active_count = 0;
         for (unsigned int i = 0; i < count; ++i) {
             active_count += stats[i].state == ZTS_PORT_STATE_ACTIVE;
