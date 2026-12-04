@@ -200,25 +200,9 @@ int main(int argc, char** argv)
 
     printf("Starting libzt node for network %016llx...\n",
            (unsigned long long)TEST_NETWORK_ID);
+    fflush(stdout);
     if (zts_node_start() != ZTS_ERR_OK) {
         fprintf(stderr, "Unable to start libzt node\n");
-        return 1;
-    }
-
-    while (!stopping && !zts_node_is_online()) {
-        zts_util_delay(100);
-    }
-    if (stopping) {
-        zts_node_stop();
-        return 0;
-    }
-
-    printf("Node %010llx online; joining %016llx\n",
-           (unsigned long long)zts_node_get_id(),
-           (unsigned long long)TEST_NETWORK_ID);
-    if (zts_net_join(TEST_NETWORK_ID) != ZTS_ERR_OK) {
-        fprintf(stderr, "Unable to join network\n");
-        zts_node_stop();
         return 1;
     }
 
@@ -243,7 +227,19 @@ int main(int argc, char** argv)
     unsigned int authenticated_source_capacity = 0;
     displayed_source_t* source_stats = NULL;
     unsigned int source_capacity = 0;
+    int network_joined = 0;
     while (!stopping) {
+        if (!network_joined && zts_node_is_online()) {
+            printf("Node %010llx online; joining %016llx\n",
+                   (unsigned long long)zts_node_get_id(),
+                   (unsigned long long)TEST_NETWORK_ID);
+            fflush(stdout);
+            if (zts_net_join(TEST_NETWORK_ID) != ZTS_ERR_OK) {
+                fprintf(stderr, "Unable to join network\n");
+                break;
+            }
+            network_joined = 1;
+        }
         zts_port_stats_t stats[255] = { 0 };
         zts_port_probe_stats_t probe_stats[255] = { 0 };
         unsigned int count = 0;
