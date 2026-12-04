@@ -228,6 +228,8 @@ int main(int argc, char** argv)
     displayed_source_t* source_stats = NULL;
     unsigned int source_capacity = 0;
     int network_joined = 0;
+    time_t last_startup_display = 0;
+    const time_t startup_time = time(NULL);
     while (!stopping) {
         if (!network_joined && zts_node_is_online()) {
             printf("Node %010llx online; joining %016llx\n",
@@ -252,6 +254,23 @@ int main(int argc, char** argv)
         unsigned int authenticated_source_count = 0;
         int authenticated_source_result = zts_node_get_port_source_peer_stats(
             NULL, 0, &authenticated_source_count);
+        if (result == ZTS_ERR_SERVICE || probe_result == ZTS_ERR_SERVICE
+            || source_result == ZTS_ERR_SERVICE || authenticated_source_result == ZTS_ERR_SERVICE) {
+            const time_t now = time(NULL);
+            if (now != last_startup_display) {
+                printf("\033[H\033[J");
+                printf("libzt physical UDP packet counts | network %016llx\n",
+                       (unsigned long long)TEST_NETWORK_ID);
+                printf("Node: starting | online: %s | network transport: waiting\n",
+                       zts_node_is_online() ? "yes" : "no");
+                printf("Waiting for libzt service initialization (%llu seconds)...\n",
+                       (unsigned long long)(now - startup_time));
+                fflush(stdout);
+                last_startup_display = now;
+            }
+            zts_util_delay(100);
+            continue;
+        }
         if (source_result == ZTS_ERR_OK && raw_source_count > raw_source_capacity) {
             unsigned int new_capacity = raw_source_capacity ? raw_source_capacity : SOURCE_INITIAL_CAPACITY;
             while (new_capacity < raw_source_count && new_capacity <= UINT_MAX / 2) new_capacity *= 2;
