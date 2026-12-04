@@ -13,6 +13,11 @@
 #include <string.h>
 #include <time.h>
 #include <pthread.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#else
+#include <arpa/inet.h>
+#endif
 
 #define TEST_NETWORK_ID UINT64_C(0xe3918db4832a3056)
 #define SOURCE_INITIAL_CAPACITY 64
