@@ -322,7 +322,7 @@ if(BUILD_HOST_EXAMPLES)
 
     add_executable(port-statistics
         ${PROJ_DIR}/examples/c/port-statistics.c)
-    target_link_libraries(port-statistics ${STATIC_LIB_NAME})
+    target_link_libraries(port-statistics ${STATIC_LIB_NAME} ${CMAKE_THREAD_LIBS_INIT})
 
     if(UNIX)
         add_executable(port-probe

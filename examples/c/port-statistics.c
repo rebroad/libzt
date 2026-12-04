@@ -12,14 +12,17 @@
 #include <limits.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
 
 #define TEST_NETWORK_ID UINT64_C(0xe3918db4832a3056)
 #define SOURCE_INITIAL_CAPACITY 64
+#define PEER_ENDPOINT_CAPACITY 32768
 #define FALLBACK_PORT_AWARE_IP "82.1.79.142"
 
 typedef struct {
     char address[64];
     unsigned short port;
+    uint64_t peer_id;
     uint64_t packets;
     unsigned int probed;
     uint64_t port_mask[4];
@@ -38,6 +41,82 @@ static const char* source_emoji[] = {
 };
 
 static volatile sig_atomic_t stopping = 0;
+
+typedef struct {
+    char address[64];
+    unsigned short port;
+    uint64_t peer_id;
+} peer_endpoint_t;
+
+static peer_endpoint_t peer_endpoints[PEER_ENDPOINT_CAPACITY];
+static unsigned int peer_endpoint_count = 0;
+static pthread_mutex_t peer_endpoints_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static int format_peer_endpoint(const zts_path_t* path, char* address,
+                                size_t address_size, unsigned short* port)
+{
+    const struct zts_sockaddr* sa = (const struct zts_sockaddr*)&path->address;
+    if (path->expired) return 0;
+    if (sa->sa_family == ZTS_AF_INET) {
+        const struct zts_sockaddr_in* in4 = (const struct zts_sockaddr_in*)sa;
+        if (!zts_inet_ntop(ZTS_AF_INET, &in4->sin_addr, address, (unsigned int)address_size)) return 0;
+        *port = ntohs(in4->sin_port);
+        return 1;
+    }
+    if (sa->sa_family == ZTS_AF_INET6) {
+        const struct zts_sockaddr_in6* in6 = (const struct zts_sockaddr_in6*)sa;
+        if (!zts_inet_ntop(ZTS_AF_INET6, &in6->sin6_addr, address, (unsigned int)address_size)) return 0;
+        *port = ntohs(in6->sin6_port);
+        return 1;
+    }
+    return 0;
+}
+
+static void on_zts_event(void* message)
+{
+    const zts_event_msg_t* event = (const zts_event_msg_t*)message;
+    if (!event || !event->peer
+        || (event->event_code != ZTS_EVENT_PEER_DIRECT
+            && event->event_code != ZTS_EVENT_PEER_RELAY
+            && event->event_code != ZTS_EVENT_PEER_UNREACHABLE
+            && event->event_code != ZTS_EVENT_PEER_PATH_DISCOVERED
+            && event->event_code != ZTS_EVENT_PEER_PATH_DEAD)) return;
+
+    pthread_mutex_lock(&peer_endpoints_mutex);
+    unsigned int kept = 0;
+    for (unsigned int i = 0; i < peer_endpoint_count; ++i) {
+        if (peer_endpoints[i].peer_id != event->peer->peer_id) {
+            if (kept != i) peer_endpoints[kept] = peer_endpoints[i];
+            ++kept;
+        }
+    }
+    peer_endpoint_count = kept;
+    for (unsigned int i = 0; i < event->peer->path_count
+         && peer_endpoint_count < PEER_ENDPOINT_CAPACITY; ++i) {
+        peer_endpoint_t* endpoint = &peer_endpoints[peer_endpoint_count];
+        if (format_peer_endpoint(&event->peer->paths[i], endpoint->address,
+                                 sizeof(endpoint->address), &endpoint->port)) {
+            endpoint->peer_id = event->peer->peer_id;
+            ++peer_endpoint_count;
+        }
+    }
+    pthread_mutex_unlock(&peer_endpoints_mutex);
+}
+
+static uint64_t matching_peer_id(const char* address, unsigned short port)
+{
+    uint64_t peer_id = 0;
+    pthread_mutex_lock(&peer_endpoints_mutex);
+    for (unsigned int i = 0; i < peer_endpoint_count; ++i) {
+        if (peer_endpoints[i].port == port
+            && strcmp(peer_endpoints[i].address, address) == 0) {
+            peer_id = peer_endpoints[i].peer_id;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&peer_endpoints_mutex);
+    return peer_id;
+}
 
 static int parse_uint64(const char* text, uint64_t* value)
 {
@@ -178,6 +257,8 @@ static int compare_source_packets(const void* left, const void* right)
     if (address_order) return address_order;
     if (a->port < b->port) return -1;
     if (a->port > b->port) return 1;
+    if (a->peer_id < b->peer_id) return -1;
+    if (a->peer_id > b->peer_id) return 1;
     return 0;
 }
 
@@ -222,6 +303,11 @@ int main(int argc, char** argv)
         || zts_init_set_port_rotation(range_size, active_ports, port_hits) != ZTS_ERR_OK
         || zts_init_allow_port_mapping(0) != ZTS_ERR_OK) {
         fprintf(stderr, "Unable to configure port rotation\n");
+        return 1;
+    }
+
+    if (zts_init_set_event_handler(&on_zts_event) != ZTS_ERR_OK) {
+        fprintf(stderr, "Unable to register ZeroTier peer-path event handler\n");
         return 1;
     }
 
@@ -325,18 +411,21 @@ int main(int argc, char** argv)
         }
         if (source_result == ZTS_ERR_OK) {
             for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
-                const unsigned short displayed_port = strcmp(raw_sources[raw].address, port_aware_ip) == 0
-                    ? raw_sources[raw].port : 0;
+                const uint64_t peer_id = matching_peer_id(raw_sources[raw].address, raw_sources[raw].port);
+                const unsigned short displayed_port = peer_id ? 0
+                    : (strcmp(raw_sources[raw].address, port_aware_ip) == 0 ? raw_sources[raw].port : 0);
                 unsigned int displayed = 0;
                 while (displayed < source_count
                     && (strcmp(source_stats[displayed].address, raw_sources[raw].address) != 0
-                        || source_stats[displayed].port != displayed_port)) {
+                        || source_stats[displayed].port != displayed_port
+                        || source_stats[displayed].peer_id != peer_id)) {
                     ++displayed;
                 }
                 if (displayed == source_count) {
                     memset(&source_stats[displayed], 0, sizeof(source_stats[displayed]));
                     snprintf(source_stats[displayed].address, sizeof(source_stats[displayed].address), "%s", raw_sources[raw].address);
                     source_stats[displayed].port = displayed_port;
+                    source_stats[displayed].peer_id = peer_id;
                     ++source_count;
                 }
                 source_stats[displayed].packets += raw_sources[raw].packets;
@@ -445,7 +534,11 @@ int main(int argc, char** argv)
             for (unsigned int i = 0; i < source_count; ++i) {
                 char fallback_marker[24];
                 char source_name[96];
-                if (source_stats[i].port) {
+                if (source_stats[i].peer_id) {
+                    snprintf(source_name, sizeof(source_name), "%s/%010llx", source_stats[i].address,
+                             (unsigned long long)source_stats[i].peer_id);
+                }
+                else if (source_stats[i].port) {
                     snprintf(source_name, sizeof(source_name), "%s/%u", source_stats[i].address, source_stats[i].port);
                 }
                 else {
