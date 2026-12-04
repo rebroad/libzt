@@ -1936,6 +1936,8 @@ typedef struct {
     unsigned int probed;
     /** Source address of the most recent recognized probe, or empty when not probed */
     char probe_source[64];
+    /** Epoch timestamp in milliseconds of the latest incoming datagram, or zero if none */
+    uint64_t last_seen_ms;
 } zts_port_probe_stats_t;
 
 /**

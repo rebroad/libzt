@@ -173,6 +173,7 @@ class NodeService {
     uint64_t _portHitsSinceActivation[255] = { 0 };
     bool _portProbed[255] = { false };
     char _portProbeSource[255][64] = { { 0 } };
+    uint64_t _portLastSeenMs[255] = { 0 };
     std::atomic<bool> _portSetChanged{ false };
     Mutex _portStats_m;
 

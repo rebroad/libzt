@@ -2459,6 +2459,7 @@ int NodeService::getPortProbeStats(zts_port_probe_stats_t* stats, unsigned int* 
         stats[*count].port = (unsigned short)_ports[i];
         stats[*count].probed = _portProbed[i] ? 1U : 0U;
         memcpy(stats[*count].probe_source, _portProbeSource[i], sizeof(stats[*count].probe_source));
+        stats[*count].last_seen_ms = _portLastSeenMs[i];
         ++(*count);
     }
     return ZTS_ERR_OK;
@@ -2474,6 +2475,7 @@ void NodeService::recordPortPacket(unsigned int port, bool outbound, const struc
             }
             else {
                 ++_portPacketsIn[i];
+                _portLastSeenMs[i] = (uint64_t)OSUtils::now();
                 if (probeSource && _portStates[i] == ZTS_PORT_STATE_ACTIVE) {
                     _portProbed[i] = true;
                     InetAddress(probeSource).toString(_portProbeSource[i]);

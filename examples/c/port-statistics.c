@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 #define TEST_NETWORK_ID UINT64_C(0xe3918db4832a3056)
 
@@ -74,6 +75,25 @@ static void handle_signal(int signal_number)
 {
     (void)signal_number;
     stopping = 1;
+}
+
+static void format_last_seen(uint64_t timestamp_ms, char* output, size_t output_size)
+{
+    if (!timestamp_ms) {
+        snprintf(output, output_size, "-");
+        return;
+    }
+    const uint64_t now_ms = (uint64_t)time(NULL) * 1000;
+    const uint64_t age_seconds = now_ms > timestamp_ms ? (now_ms - timestamp_ms) / 1000 : 0;
+    if (age_seconds < 60) {
+        snprintf(output, output_size, "%llus ago", (unsigned long long)age_seconds);
+    }
+    else if (age_seconds < 3600) {
+        snprintf(output, output_size, "%llum ago", (unsigned long long)(age_seconds / 60));
+    }
+    else {
+        snprintf(output, output_size, "%lluh ago", (unsigned long long)(age_seconds / 3600));
+    }
 }
 
 int main(int argc, char** argv)
@@ -171,6 +191,21 @@ int main(int argc, char** argv)
             break;
         }
 
+        unsigned int order[255];
+        for (unsigned int i = 0; i < count; ++i) {
+            unsigned int position = i;
+            while (position > 0) {
+                const uint64_t current = probe_stats[order[position - 1]].last_seen_ms;
+                const uint64_t candidate = probe_stats[i].last_seen_ms;
+                if (current >= candidate) {
+                    break;
+                }
+                order[position] = order[position - 1];
+                --position;
+            }
+            order[position] = i;
+        }
+
         printf("\033[H\033[J");
         printf("libzt physical UDP packet counts | network %016llx\n",
                (unsigned long long)TEST_NETWORK_ID);
@@ -192,45 +227,50 @@ int main(int argc, char** argv)
         }
         printf("\n");
         if (hit_counting) {
-            printf("%-10s %-10s %10s %14s %14s %-24s\n", "port", "state", "hits", "packets in", "packets out", "probe source");
+            printf("%-10s %-10s %10s %14s %14s %-12s %-24s\n", "port", "state", "hits", "packets in", "packets out", "last seen", "probe source");
         }
         else {
-            printf("%-10s %-10s %14s %14s %-24s\n", "port", "state", "packets in", "packets out", "probe source");
+            printf("%-10s %-10s %14s %14s %-12s %-24s\n", "port", "state", "packets in", "packets out", "last seen", "probe source");
         }
         for (unsigned int i = 0; i < count; ++i) {
+            const unsigned int row = order[i];
             const char* color = "";
             const char* reset = "";
             const char* state = "inactive";
-            if (stats[i].state == ZTS_PORT_STATE_ACTIVE) {
+            if (stats[row].state == ZTS_PORT_STATE_ACTIVE) {
                 color = "\033[32m";
                 reset = "\033[0m";
-                state = probe_stats[i].probed ? "probed" : "active";
+                state = probe_stats[row].probed ? "probed" : "active";
             }
-            else if (stats[i].state == ZTS_PORT_STATE_STOLEN) {
+            else if (stats[row].state == ZTS_PORT_STATE_STOLEN) {
                 color = "\033[90m";
                 reset = "\033[0m";
                 state = "stolen";
             }
+            char last_seen[16];
+            format_last_seen(probe_stats[row].last_seen_ms, last_seen, sizeof(last_seen));
             if (hit_counting) {
-                printf("%s%-10u %-10s%s %10llu %14llu %14llu %-24.24s\n",
+                printf("%s%-10u %-10s%s %10llu %14llu %14llu %-12s %-24.24s\n",
                        color,
-                       (unsigned int)stats[i].port,
+                       (unsigned int)stats[row].port,
                        state,
                        reset,
-                       (unsigned long long)stats[i].hits_since_activation,
-                       (unsigned long long)stats[i].packets_in,
-                       (unsigned long long)stats[i].packets_out,
-                       probe_stats[i].probe_source);
+                       (unsigned long long)stats[row].hits_since_activation,
+                       (unsigned long long)stats[row].packets_in,
+                       (unsigned long long)stats[row].packets_out,
+                       last_seen,
+                       probe_stats[row].probe_source);
             }
             else {
-                printf("%s%-10u %-10s%s %14llu %14llu %-24.24s\n",
+                printf("%s%-10u %-10s%s %14llu %14llu %-12s %-24.24s\n",
                        color,
-                       (unsigned int)stats[i].port,
+                       (unsigned int)stats[row].port,
                        state,
                        reset,
-                       (unsigned long long)stats[i].packets_in,
-                       (unsigned long long)stats[i].packets_out,
-                       probe_stats[i].probe_source);
+                       (unsigned long long)stats[row].packets_in,
+                       (unsigned long long)stats[row].packets_out,
+                       last_seen,
+                       probe_stats[row].probe_source);
             }
         }
         fflush(stdout);
