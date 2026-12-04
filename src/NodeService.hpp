@@ -158,9 +158,9 @@ class NodeService {
     unsigned int _secondaryPort;
     unsigned int _tertiaryPort;
     unsigned int _requestedPortCount;
-    unsigned int _ports[4] = { 0 };
-    uint64_t _portPacketsIn[4] = { 0 };
-    uint64_t _portPacketsOut[4] = { 0 };
+    unsigned int _ports[255] = { 0 };
+    uint64_t _portPacketsIn[255] = { 0 };
+    uint64_t _portPacketsOut[255] = { 0 };
     Mutex _portStats_m;
 
     unsigned int _randomPortRangeStart;
@@ -417,7 +417,7 @@ class NodeService {
     /** Set the primary port */
     int setPrimaryPort(unsigned short primaryPort);
 
-    /** Set the number of listening UDP ports (1 through 4) */
+    /** Set the number of listening UDP ports (1 through 255) */
     int setPortCount(unsigned int portCount);
 
     /** Copy packet statistics for configured listening ports */

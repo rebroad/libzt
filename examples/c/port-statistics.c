@@ -19,14 +19,29 @@ static void handle_signal(int signal_number)
     stopping = 1;
 }
 
-int main(void)
+int main(int argc, char** argv)
 {
+    unsigned int port_count = 4;
+    if (argc > 2) {
+        fprintf(stderr, "Usage: %s [PORT_COUNT (1-255)]\n", argv[0]);
+        return 2;
+    }
+    if (argc == 2) {
+        char* end = NULL;
+        const unsigned long parsed = strtoul(argv[1], &end, 10);
+        if (argv[1][0] == '\0' || *end != '\0' || parsed < 1 || parsed > 255) {
+            fprintf(stderr, "PORT_COUNT must be an integer from 1 to 255\n");
+            return 2;
+        }
+        port_count = (unsigned int)parsed;
+    }
+
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
 
-    if (zts_init_set_port_count(4) != ZTS_ERR_OK
+    if (zts_init_set_port_count(port_count) != ZTS_ERR_OK
         || zts_init_allow_port_mapping(0) != ZTS_ERR_OK) {
-        fprintf(stderr, "Unable to configure four listening ports\n");
+        fprintf(stderr, "Unable to configure %u listening ports\n", port_count);
         return 1;
     }
 
@@ -56,7 +71,7 @@ int main(void)
 
     printf("Listening-port packet counters (in = received, out = sent)\n");
     while (!stopping) {
-        zts_port_stats_t stats[4] = { { 0, 0, 0 } };
+        zts_port_stats_t stats[255] = { { 0, 0, 0 } };
         unsigned int count = 0;
         const int result = zts_node_get_port_stats(stats, &count);
         if (result != ZTS_ERR_OK) {

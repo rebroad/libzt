@@ -1354,11 +1354,11 @@ ZTS_API int ZTCALL zts_init_set_port(unsigned short port);
  * @brief Listen on a fixed number of UDP ports, selected from the configured random port range.
  *
  * This overrides the normal primary/secondary/tertiary selection. The primary port uses
- * `zts_init_set_port()` when configured; remaining ports are selected randomly. At most four
+ * `zts_init_set_port()` when configured; remaining ports are selected randomly. At most 255
  * ports are supported. Must be called before `zts_node_start()`.
  *
- * @param port_count Number of ports to bind (1 through 4)
- * @return `ZTS_ERR_OK` on success, `ZTS_ERR_ARG` if outside 1 through 4.
+ * @param port_count Number of ports to bind (1 through 255)
+ * @return `ZTS_ERR_OK` on success, `ZTS_ERR_ARG` if outside 1 through 255.
  */
 ZTS_API int ZTCALL zts_init_set_port_count(unsigned int port_count);
 
@@ -1898,7 +1898,7 @@ typedef struct {
 /**
  * @brief Get packet counts for the node's configured listening ports.
  *
- * @param stats Output array with room for four entries
+ * @param stats Output array with room for up to 255 entries
  * @param count On success, receives the number of entries written
  * @return `ZTS_ERR_OK` on success, `ZTS_ERR_ARG` for null arguments,
  *         `ZTS_ERR_SERVICE` if the node is not running.

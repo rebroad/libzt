@@ -448,9 +448,9 @@ NodeService::ReasonForTermination NodeService::run()
             // default)
             if (((now - lastBindRefresh) >= ZT_BINDER_REFRESH_PERIOD) || (restarted)) {
                 lastBindRefresh = now;
-                unsigned int p[4] = { 0 };
+                unsigned int p[255] = { 0 };
                 unsigned int pc = 0;
-                for (int i = 0; i < 4; ++i) {
+                for (int i = 0; i < 255; ++i) {
                     if (_ports[i]) {
                         p[pc++] = _ports[i];
                     }
@@ -2254,7 +2254,7 @@ int NodeService::setPortCount(unsigned int portCount)
     if (_run) {
         return ZTS_ERR_SERVICE;
     }
-    if (portCount < 1 || portCount > 4) {
+    if (portCount < 1 || portCount > 255) {
         return ZTS_ERR_ARG;
     }
     _requestedPortCount = portCount;
@@ -2268,7 +2268,7 @@ int NodeService::getPortStats(zts_port_stats_t* stats, unsigned int* count)
     }
     Mutex::Lock _l(_portStats_m);
     *count = 0;
-    for (unsigned int i = 0; i < 4; ++i) {
+    for (unsigned int i = 0; i < 255; ++i) {
         if (!_ports[i]) {
             continue;
         }
@@ -2283,7 +2283,7 @@ int NodeService::getPortStats(zts_port_stats_t* stats, unsigned int* count)
 void NodeService::recordPortPacket(unsigned int port, bool outbound)
 {
     Mutex::Lock _l(_portStats_m);
-    for (unsigned int i = 0; i < 4; ++i) {
+    for (unsigned int i = 0; i < 255; ++i) {
         if (_ports[i] == port && port != 0) {
             if (outbound) {
                 ++_portPacketsOut[i];
