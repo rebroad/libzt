@@ -891,6 +891,16 @@ int zts_node_get_port_source_stats(zts_port_source_stats_t* stats, unsigned int 
     return zts_service->getPortSourceStats(stats, capacity, count);
 }
 
+int zts_node_get_port_source_peer_stats(
+    zts_port_source_peer_stats_t* stats, unsigned int capacity, unsigned int* count)
+{
+    if ((!stats && capacity) || !count) {
+        return ZTS_ERR_ARG;
+    }
+    ACQUIRE_SERVICE(ZTS_ERR_SERVICE);
+    return zts_service->getPortSourcePeerStats(stats, capacity, count);
+}
+
 #ifdef __cplusplus
 }
 #endif

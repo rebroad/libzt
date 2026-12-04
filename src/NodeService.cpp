@@ -776,8 +776,9 @@ void NodeService::phyOnDatagram(
         return;
     }
     ZTS_UNUSED_ARG(uptr);
+    unsigned int localPort = 0;
     if (localAddr) {
-        const unsigned int localPort = reinterpret_cast<const InetAddress*>(localAddr)->port();
+        localPort = reinterpret_cast<const InetAddress*>(localAddr)->port();
         const bool isProbe = data && len == sizeof(ZTS_PORT_PROBE_MAGIC) - 1
             && memcmp(data, ZTS_PORT_PROBE_MAGIC, sizeof(ZTS_PORT_PROBE_MAGIC) - 1) == 0;
         recordPortPacket(
@@ -788,6 +789,7 @@ void NodeService::phyOnDatagram(
     }
     if ((len >= 16) && (reinterpret_cast<const InetAddress*>(from)->ipScope() == InetAddress::IP_SCOPE_GLOBAL))
         _lastDirectReceiveFromGlobal = OSUtils::now();
+    Address authenticatedPeer;
     const ZT_ResultCode rc = _node->processWirePacket(
         (void*)0,
         OSUtils::now(),
@@ -796,7 +798,15 @@ void NodeService::phyOnDatagram(
                                                                   // it'll always be that big
         data,
         len,
-        &_nextBackgroundTaskDeadline);
+        &_nextBackgroundTaskDeadline,
+        &authenticatedPeer,
+        localPort);
+    if (authenticatedPeer && from && localPort) {
+        recordAuthenticatedPortPacket(
+            localPort,
+            reinterpret_cast<const struct sockaddr_storage*>(from),
+            authenticatedPeer.toInt());
+    }
     if (ZT_ResultCode_isFatal(rc)) {
         char tmp[256] = { 0 };
         OSUtils::ztsnprintf(tmp, sizeof(tmp), "fatal error code from processWirePacket: %d", (int)rc);
@@ -2492,6 +2502,37 @@ int NodeService::getPortSourceStats(zts_port_source_stats_t* stats, unsigned int
     return ZTS_ERR_OK;
 }
 
+int NodeService::getPortSourcePeerStats(
+    zts_port_source_peer_stats_t* stats, unsigned int capacity, unsigned int* count)
+{
+    if (!count || (!stats && capacity)) return ZTS_ERR_ARG;
+    Mutex::Lock _l(_portStats_m);
+    std::vector<std::pair<std::pair<std::string, unsigned short>, PortSourceCounters>> sources;
+    for (const auto& source : _portSourcePackets) {
+        if (source.second.authenticatedPackets && source.second.authenticatedPeerId
+            && !source.second.authenticatedPeerAmbiguous) {
+            sources.push_back(source);
+        }
+    }
+    std::sort(sources.begin(), sources.end(), [](const auto& a, const auto& b) {
+        return a.second.authenticatedPackets > b.second.authenticatedPackets;
+    });
+    if (!stats) {
+        *count = (unsigned int)sources.size();
+        return ZTS_ERR_OK;
+    }
+    *count = 0;
+    for (const auto& source : sources) {
+        if (*count >= capacity) break;
+        snprintf(stats[*count].address, sizeof(stats[*count].address), "%s", source.first.first.c_str());
+        stats[*count].port = source.first.second;
+        stats[*count].zt_peer_id = source.second.authenticatedPeerId;
+        stats[*count].authenticated_packets = source.second.authenticatedPackets;
+        ++(*count);
+    }
+    return ZTS_ERR_OK;
+}
+
 void NodeService::recordPortPacket(unsigned int port, bool outbound, const struct sockaddr_storage* probeSource, bool isProbe)
 {
     Mutex::Lock _l(_portStats_m);
@@ -2531,6 +2572,42 @@ void NodeService::recordPortPacket(unsigned int port, bool outbound, const struc
                 }
             }
             return;
+        }
+    }
+}
+
+void NodeService::recordAuthenticatedPortPacket(
+    unsigned int localPort, const struct sockaddr_storage* source, uint64_t peerId)
+{
+    if (!localPort || !source || !peerId) {
+        return;
+    }
+    const InetAddress endpoint(source);
+    if (!endpoint || !endpoint.port()) {
+        return;
+    }
+    char sourceIp[64] = { 0 };
+    endpoint.toIpString(sourceIp);
+    Mutex::Lock _l(_portStats_m);
+    bool trackedPort = false;
+    for (unsigned int i = 0; i < _portPoolSize; ++i) {
+        if (_ports[i] == localPort) {
+            trackedPort = true;
+            break;
+        }
+    }
+    if (!trackedPort) {
+        return;
+    }
+    PortSourceCounters& sourceStats = _portSourcePackets[
+        std::make_pair(std::string(sourceIp), (unsigned short)endpoint.port())];
+    ++sourceStats.authenticatedPackets;
+    if (!sourceStats.authenticatedPeerAmbiguous) {
+        if (!sourceStats.authenticatedPeerId) {
+            sourceStats.authenticatedPeerId = peerId;
+        } else if (sourceStats.authenticatedPeerId != peerId) {
+            sourceStats.authenticatedPeerId = 0;
+            sourceStats.authenticatedPeerAmbiguous = true;
         }
     }
 }

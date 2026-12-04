@@ -12,12 +12,9 @@
 #include <limits.h>
 #include <string.h>
 #include <time.h>
-#include <pthread.h>
 
 #define TEST_NETWORK_ID UINT64_C(0xe3918db4832a3056)
 #define SOURCE_INITIAL_CAPACITY 64
-#define PEER_ENDPOINT_CAPACITY 32768
-#define PEER_ID_CAPACITY 8192
 
 typedef struct {
     char address[64];
@@ -41,116 +38,6 @@ static const char* source_emoji[] = {
 };
 
 static volatile sig_atomic_t stopping = 0;
-static int parse_uint64(const char* text, uint64_t* value);
-
-typedef struct {
-    char address[64];
-    unsigned short port;
-    uint64_t peer_id;
-} peer_endpoint_t;
-
-static peer_endpoint_t peer_endpoints[PEER_ENDPOINT_CAPACITY];
-static unsigned int peer_endpoint_count = 0;
-static pthread_mutex_t peer_endpoints_mutex = PTHREAD_MUTEX_INITIALIZER;
-static uint64_t peer_ids[PEER_ID_CAPACITY];
-static unsigned int peer_id_count = 0;
-static pthread_mutex_t peer_ids_mutex = PTHREAD_MUTEX_INITIALIZER;
-
-static void on_zts_event(void* message)
-{
-    const zts_event_msg_t* event = (const zts_event_msg_t*)message;
-    if (!event || !event->peer
-        || (event->event_code != ZTS_EVENT_PEER_DIRECT
-            && event->event_code != ZTS_EVENT_PEER_RELAY
-            && event->event_code != ZTS_EVENT_PEER_UNREACHABLE
-            && event->event_code != ZTS_EVENT_PEER_PATH_DISCOVERED
-            && event->event_code != ZTS_EVENT_PEER_PATH_DEAD)) return;
-
-    pthread_mutex_lock(&peer_ids_mutex);
-    unsigned int i = 0;
-    while (i < peer_id_count && peer_ids[i] != event->peer->peer_id) ++i;
-    if (i == peer_id_count && peer_id_count < PEER_ID_CAPACITY) {
-        peer_ids[peer_id_count++] = event->peer->peer_id;
-    }
-    pthread_mutex_unlock(&peer_ids_mutex);
-}
-
-static uint64_t matching_peer_id(const char* address, unsigned short port)
-{
-    uint64_t peer_id = 0;
-    uint64_t port_peer_id = 0;
-    int port_is_ambiguous = 0;
-    pthread_mutex_lock(&peer_endpoints_mutex);
-    for (unsigned int i = 0; i < peer_endpoint_count; ++i) {
-        if (peer_endpoints[i].port != port) {
-            continue;
-        }
-        if (strcmp(peer_endpoints[i].address, address) == 0) {
-            peer_id = peer_endpoints[i].peer_id;
-            break;
-        }
-        if (!port_peer_id) {
-            port_peer_id = peer_endpoints[i].peer_id;
-        } else if (port_peer_id != peer_endpoints[i].peer_id) {
-            port_is_ambiguous = 1;
-        }
-    }
-    pthread_mutex_unlock(&peer_endpoints_mutex);
-    if (peer_id) {
-        return peer_id;
-    }
-    return port_is_ambiguous ? 0 : port_peer_id;
-}
-
-static int parse_path_endpoint(const char* path, char* address,
-                               size_t address_size, unsigned short* port)
-{
-    const char* slash = path ? strrchr(path, '/') : NULL;
-    if (!slash || slash == path || (size_t)(slash - path) >= address_size) return 0;
-    uint64_t parsed_port = 0;
-    if (!parse_uint64(slash + 1, &parsed_port) || parsed_port > 65535) return 0;
-    const size_t address_length = (size_t)(slash - path);
-    memcpy(address, path, address_length);
-    address[address_length] = '\0';
-    *port = (unsigned short)parsed_port;
-    return 1;
-}
-
-static void refresh_peer_endpoints(void)
-{
-    static uint64_t peer_ids_snapshot[PEER_ID_CAPACITY];
-    static peer_endpoint_t refreshed[PEER_ENDPOINT_CAPACITY];
-    unsigned int peer_count = 0;
-    unsigned int refreshed_count = 0;
-
-    pthread_mutex_lock(&peer_ids_mutex);
-    peer_count = peer_id_count;
-    memcpy(peer_ids_snapshot, peer_ids, (size_t)peer_count * sizeof(peer_ids[0]));
-    pthread_mutex_unlock(&peer_ids_mutex);
-
-    if (zts_core_lock_obtain() == ZTS_ERR_OK) {
-        for (unsigned int peer = 0; peer < peer_count && refreshed_count < PEER_ENDPOINT_CAPACITY; ++peer) {
-            const int path_count = zts_core_query_path_count(peer_ids_snapshot[peer]);
-            for (int path_index = 0; path_index < path_count && refreshed_count < PEER_ENDPOINT_CAPACITY; ++path_index) {
-                char path[128];
-                peer_endpoint_t* endpoint = &refreshed[refreshed_count];
-                if (zts_core_query_path(peer_ids_snapshot[peer], (unsigned int)path_index,
-                                        path, sizeof(path)) == ZTS_ERR_OK
-                    && parse_path_endpoint(path, endpoint->address,
-                                           sizeof(endpoint->address), &endpoint->port)) {
-                    endpoint->peer_id = peer_ids_snapshot[peer];
-                    ++refreshed_count;
-                }
-            }
-        }
-        zts_core_lock_release();
-    }
-
-    pthread_mutex_lock(&peer_endpoints_mutex);
-    memcpy(peer_endpoints, refreshed, (size_t)refreshed_count * sizeof(peer_endpoints[0]));
-    peer_endpoint_count = refreshed_count;
-    pthread_mutex_unlock(&peer_endpoints_mutex);
-}
 
 static int parse_uint64(const char* text, uint64_t* value)
 {
@@ -170,6 +57,18 @@ static int parse_uint64(const char* text, uint64_t* value)
     }
     *value = parsed;
     return 1;
+}
+
+static uint64_t authenticated_peer_for_source(
+    const zts_port_source_peer_stats_t* peers, unsigned int peer_count,
+    const char* address, unsigned short port)
+{
+    for (unsigned int i = 0; i < peer_count; ++i) {
+        if (peers[i].port == port && strcmp(peers[i].address, address) == 0) {
+            return peers[i].zt_peer_id;
+        }
+    }
+    return 0;
 }
 
 static int parse_pool(const char* text, unsigned int* range_size,
@@ -299,11 +198,6 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    if (zts_init_set_event_handler(&on_zts_event) != ZTS_ERR_OK) {
-        fprintf(stderr, "Unable to register ZeroTier peer-path event handler\n");
-        return 1;
-    }
-
     printf("Starting libzt node for network %016llx...\n",
            (unsigned long long)TEST_NETWORK_ID);
     if (zts_node_start() != ZTS_ERR_OK) {
@@ -345,10 +239,11 @@ int main(int argc, char** argv)
     }
     zts_port_source_stats_t* raw_sources = NULL;
     unsigned int raw_source_capacity = 0;
+    zts_port_source_peer_stats_t* authenticated_sources = NULL;
+    unsigned int authenticated_source_capacity = 0;
     displayed_source_t* source_stats = NULL;
     unsigned int source_capacity = 0;
     while (!stopping) {
-        refresh_peer_endpoints();
         zts_port_stats_t stats[255] = { 0 };
         zts_port_probe_stats_t probe_stats[255] = { 0 };
         unsigned int count = 0;
@@ -358,6 +253,9 @@ int main(int argc, char** argv)
         unsigned int raw_source_count = 0;
         unsigned int source_count = 0;
         int source_result = zts_node_get_port_source_stats(NULL, 0, &raw_source_count);
+        unsigned int authenticated_source_count = 0;
+        int authenticated_source_result = zts_node_get_port_source_peer_stats(
+            NULL, 0, &authenticated_source_count);
         if (source_result == ZTS_ERR_OK && raw_source_count > raw_source_capacity) {
             unsigned int new_capacity = raw_source_capacity ? raw_source_capacity : SOURCE_INITIAL_CAPACITY;
             while (new_capacity < raw_source_count && new_capacity <= UINT_MAX / 2) new_capacity *= 2;
@@ -380,6 +278,34 @@ int main(int argc, char** argv)
                 }
             }
         }
+        if (authenticated_source_result == ZTS_ERR_OK
+            && authenticated_source_count > authenticated_source_capacity) {
+            unsigned int new_capacity = authenticated_source_capacity
+                ? authenticated_source_capacity : SOURCE_INITIAL_CAPACITY;
+            while (new_capacity < authenticated_source_count && new_capacity <= UINT_MAX / 2) new_capacity *= 2;
+            if (new_capacity < authenticated_source_count) new_capacity = authenticated_source_count;
+            zts_port_source_peer_stats_t* resized = (zts_port_source_peer_stats_t*)realloc(
+                authenticated_sources, (size_t)new_capacity * sizeof(*authenticated_sources));
+            if (!resized) {
+                fprintf(stderr, "Unable to allocate authenticated source endpoints\n");
+                break;
+            }
+            authenticated_sources = resized;
+            authenticated_source_capacity = new_capacity;
+        }
+        if (authenticated_source_result == ZTS_ERR_OK && authenticated_source_capacity) {
+            authenticated_source_result = zts_node_get_port_source_peer_stats(
+                authenticated_sources, authenticated_source_capacity, &authenticated_source_count);
+            if (authenticated_source_result == ZTS_ERR_OK
+                && authenticated_source_count == authenticated_source_capacity) {
+                unsigned int required_count = 0;
+                authenticated_source_result = zts_node_get_port_source_peer_stats(NULL, 0, &required_count);
+                if (authenticated_source_result == ZTS_ERR_OK
+                    && required_count > authenticated_source_capacity) {
+                    continue;
+                }
+            }
+        }
         if (source_result == ZTS_ERR_OK && raw_source_count > source_capacity) {
             unsigned int new_capacity = source_capacity ? source_capacity : SOURCE_INITIAL_CAPACITY;
             while (new_capacity < raw_source_count && new_capacity <= UINT_MAX / 2) new_capacity *= 2;
@@ -394,7 +320,9 @@ int main(int argc, char** argv)
         }
         if (source_result == ZTS_ERR_OK) {
             for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
-                const uint64_t peer_id = matching_peer_id(raw_sources[raw].address, raw_sources[raw].port);
+                const uint64_t peer_id = authenticated_peer_for_source(
+                    authenticated_sources, authenticated_source_count,
+                    raw_sources[raw].address, raw_sources[raw].port);
                 const unsigned short displayed_port = peer_id ? 0 : raw_sources[raw].port;
                 unsigned int displayed = 0;
                 while (displayed < source_count
@@ -418,7 +346,8 @@ int main(int argc, char** argv)
             }
             qsort(source_stats, source_count, sizeof(*source_stats), compare_source_packets);
         }
-        if (result != ZTS_ERR_OK || probe_result != ZTS_ERR_OK || source_result != ZTS_ERR_OK || probe_count != count) {
+        if (result != ZTS_ERR_OK || probe_result != ZTS_ERR_OK || source_result != ZTS_ERR_OK
+            || authenticated_source_result != ZTS_ERR_OK || probe_count != count) {
             fprintf(stderr, "Unable to read listening-port statistics: %d\n", result);
             break;
         }
@@ -539,6 +468,7 @@ int main(int argc, char** argv)
     }
 
     free(raw_sources);
+    free(authenticated_sources);
     free(source_stats);
 
     printf("Stopping libzt node\n");

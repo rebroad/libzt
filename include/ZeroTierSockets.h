@@ -1965,6 +1965,18 @@ typedef struct {
 } zts_port_source_stats_t;
 ZTS_API int ZTCALL zts_node_get_port_source_stats(zts_port_source_stats_t* stats, unsigned int capacity, unsigned int* count);
 
+/** A source endpoint mapped to its unique authenticated ZeroTier peer. */
+typedef struct {
+    char address[64];
+    unsigned short port;
+    uint64_t zt_peer_id;
+    uint64_t authenticated_packets;
+} zts_port_source_peer_stats_t;
+
+/** Get source endpoints observed in packets authenticated as a unique ZeroTier peer. */
+ZTS_API int ZTCALL zts_node_get_port_source_peer_stats(
+    zts_port_source_peer_stats_t* stats, unsigned int capacity, unsigned int* count);
+
 /**
  * @brief Get all statistical counters for all protocols and levels.
  * See also: lwip/stats.h.

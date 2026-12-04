@@ -180,6 +180,9 @@ class NodeService {
         uint64_t packets = 0;
         bool probed = false;
         uint64_t portMask[4] = { 0 };
+        uint64_t authenticatedPackets = 0;
+        uint64_t authenticatedPeerId = 0;
+        bool authenticatedPeerAmbiguous = false;
     };
     std::map<std::pair<std::string, unsigned short>, PortSourceCounters> _portSourcePackets;
     std::atomic<bool> _portSetChanged{ false };
@@ -455,9 +458,12 @@ class NodeService {
     int getPortStats(zts_port_stats_t* stats, unsigned int* count);
     int getPortProbeStats(zts_port_probe_stats_t* stats, unsigned int* count);
     int getPortSourceStats(zts_port_source_stats_t* stats, unsigned int capacity, unsigned int* count);
+    int getPortSourcePeerStats(zts_port_source_peer_stats_t* stats, unsigned int capacity, unsigned int* count);
 
     /** Record a physical UDP packet against one of the configured ports */
     void recordPortPacket(unsigned int port, bool outbound, const struct sockaddr_storage* probeSource = 0, bool isProbe = false);
+    /** Associate a UDP source endpoint with a peer only after packet authentication succeeds. */
+    void recordAuthenticatedPortPacket(unsigned int localPort, const struct sockaddr_storage* source, uint64_t peerId);
 
     /** Set random range to select backup ports from */
     int setRandomPortRange(unsigned short startPort, unsigned short endPort);
