@@ -123,7 +123,7 @@ int main(int argc, char** argv)
                active_count,
                active_ports,
                (unsigned long long)port_hits);
-        printf("%-10s %-10s %14s %14s\n", "port", "state", "packets in", "packets out");
+        printf("%-10s %-10s %10s %14s %14s\n", "port", "state", "hits", "packets in", "packets out");
         for (unsigned int i = 0; i < count; ++i) {
             const char* color = "";
             const char* reset = "";
@@ -138,11 +138,12 @@ int main(int argc, char** argv)
                 reset = "\033[0m";
                 state = "stolen";
             }
-            printf("%s%-10u %-10s%s %14llu %14llu\n",
+            printf("%s%-10u %-10s%s %10llu %14llu %14llu\n",
                    color,
                    (unsigned int)stats[i].port,
                    state,
                    reset,
+                   (unsigned long long)stats[i].hits_since_activation,
                    (unsigned long long)stats[i].packets_in,
                    (unsigned long long)stats[i].packets_out);
         }

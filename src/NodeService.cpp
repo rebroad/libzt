@@ -2432,6 +2432,7 @@ int NodeService::getPortStats(zts_port_stats_t* stats, unsigned int* count)
     for (unsigned int i = 0; i < _portPoolSize; ++i) {
         stats[*count].port = (unsigned short)_ports[i];
         stats[*count].state = _portStates[i];
+        stats[*count].hits_since_activation = _portHitsSinceActivation[i];
         stats[*count].packets_in = _portPacketsIn[i];
         stats[*count].packets_out = _portPacketsOut[i];
         ++(*count);

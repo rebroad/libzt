@@ -1916,6 +1916,8 @@ typedef struct {
     unsigned short port;
     /** One of ZTS_PORT_STATE_* */
     unsigned int state;
+    /** Incoming datagrams in the current activation; reset on deactivation */
+    uint64_t hits_since_activation;
     /** Datagrams received by libzt on this port */
     uint64_t packets_in;
     /** Datagrams successfully sent by libzt from this port */
