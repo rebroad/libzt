@@ -2545,12 +2545,13 @@ int NodeService::getPortSourcePeerStats(
     zts_port_source_peer_stats_t* stats, unsigned int capacity, unsigned int* count)
 {
     if (!count || (!stats && capacity)) return ZTS_ERR_ARG;
-    Mutex::Lock _l(_portStats_m);
     std::vector<std::pair<std::pair<std::string, unsigned short>, PortSourceCounters>> sources;
-    for (const auto& source : _portSourcePackets) {
-        if (source.second.authenticatedPackets && source.second.authenticatedPeerId
-            && !source.second.authenticatedPeerAmbiguous) {
-            sources.push_back(source);
+    {
+        Mutex::Lock _l(_portStats_m);
+        for (const auto& source : _portSourcePackets) {
+            if (source.second.authenticatedPackets) {
+                sources.push_back(source);
+            }
         }
     }
     std::sort(sources.begin(), sources.end(), [](const auto& a, const auto& b) {
@@ -2561,13 +2562,52 @@ int NodeService::getPortSourcePeerStats(
         return ZTS_ERR_OK;
     }
     *count = 0;
+    ZT_PeerList* peers = _node ? _node->peers() : NULL;
     for (const auto& source : sources) {
+        uint64_t peerId = 0;
+        bool peerIdAmbiguous = false;
+        if (peers) {
+            for (unsigned long i = 0; i < peers->peerCount; ++i) {
+                const ZT_Peer& peer = peers->peers[i];
+                for (unsigned int j = 0; j < peer.pathCount; ++j) {
+                    const ZT_PeerPhysicalPath& path = peer.paths[j];
+                    if (!isQueryablePeerPath(path)) {
+                        continue;
+                    }
+                    const InetAddress endpoint(&path.address);
+                    char address[64] = { 0 };
+                    endpoint.toIpString(address);
+                    if (endpoint.port() != source.first.second
+                        || source.first.first != address) {
+                        continue;
+                    }
+                    if (peerId && peerId != peer.address) {
+                        peerIdAmbiguous = true;
+                    }
+                    else {
+                        peerId = peer.address;
+                    }
+                }
+            }
+        }
+        if (peerIdAmbiguous) {
+            peerId = 0;
+        }
+        else if (!peerId && !source.second.authenticatedPeerAmbiguous) {
+            peerId = source.second.authenticatedPeerId;
+        }
+        if (!peerId) {
+            continue;
+        }
         if (*count >= capacity) break;
         snprintf(stats[*count].address, sizeof(stats[*count].address), "%s", source.first.first.c_str());
         stats[*count].port = source.first.second;
-        stats[*count].zt_peer_id = source.second.authenticatedPeerId;
+        stats[*count].zt_peer_id = peerId;
         stats[*count].authenticated_packets = source.second.authenticatedPackets;
         ++(*count);
+    }
+    if (peers) {
+        _node->freeQueryResult((void*)peers);
     }
     return ZTS_ERR_OK;
 }
