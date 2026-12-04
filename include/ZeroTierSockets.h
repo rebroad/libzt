@@ -1911,6 +1911,9 @@ enum {
     ZTS_PORT_STATE_STOLEN = 2
 };
 
+/** Payload used by the standalone port-probe example to identify its UDP probes. */
+#define ZTS_PORT_PROBE_MAGIC "ZTS-LIBZT-PORT-PROBE/1"
+
 /** Counts and state of one candidate physical ZeroTier UDP port. */
 typedef struct {
     /** Local UDP port */
@@ -1925,6 +1928,16 @@ typedef struct {
     uint64_t packets_out;
 } zts_port_stats_t;
 
+/** Probe status for one candidate physical ZeroTier UDP port. */
+typedef struct {
+    /** Local UDP port */
+    unsigned short port;
+    /** Whether the current activation received a recognized port-probe datagram */
+    unsigned int probed;
+    /** Source address of the most recent recognized probe, or empty when not probed */
+    char probe_source[64];
+} zts_port_probe_stats_t;
+
 /**
  * @brief Get packet counts and state for the node's candidate listening ports.
  *
@@ -1934,6 +1947,9 @@ typedef struct {
  *         `ZTS_ERR_SERVICE` if the node is not running.
  */
 ZTS_API int ZTCALL zts_node_get_port_stats(zts_port_stats_t* stats, unsigned int* count);
+
+/** Get recognized standalone-probe status for all candidate physical UDP ports. */
+ZTS_API int ZTCALL zts_node_get_port_probe_stats(zts_port_probe_stats_t* stats, unsigned int* count);
 
 /**
  * @brief Get all statistical counters for all protocols and levels.

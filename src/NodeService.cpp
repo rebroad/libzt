@@ -775,7 +775,13 @@ void NodeService::phyOnDatagram(
     }
     ZTS_UNUSED_ARG(uptr);
     if (localAddr) {
-        recordPortPacket(reinterpret_cast<const InetAddress*>(localAddr)->port(), false);
+        const unsigned int localPort = reinterpret_cast<const InetAddress*>(localAddr)->port();
+        const bool isProbe = data && len == sizeof(ZTS_PORT_PROBE_MAGIC) - 1
+            && memcmp(data, ZTS_PORT_PROBE_MAGIC, sizeof(ZTS_PORT_PROBE_MAGIC) - 1) == 0;
+        recordPortPacket(
+            localPort,
+            false,
+            (isProbe && from) ? reinterpret_cast<const struct sockaddr_storage*>(from) : 0);
     }
     if ((len >= 16) && (reinterpret_cast<const InetAddress*>(from)->ipScope() == InetAddress::IP_SCOPE_GLOBAL))
         _lastDirectReceiveFromGlobal = OSUtils::now();
@@ -2392,6 +2398,8 @@ bool NodeService::activateNextPort(unsigned int excludedIndex)
         }
         _portStates[i] = ZTS_PORT_STATE_ACTIVE;
         _portHitsSinceActivation[i] = 0;
+        _portProbed[i] = false;
+        _portProbeSource[i][0] = '\0';
         _portSetChanged.store(true);
         return true;
     }
@@ -2440,7 +2448,23 @@ int NodeService::getPortStats(zts_port_stats_t* stats, unsigned int* count)
     return ZTS_ERR_OK;
 }
 
-void NodeService::recordPortPacket(unsigned int port, bool outbound)
+int NodeService::getPortProbeStats(zts_port_probe_stats_t* stats, unsigned int* count)
+{
+    if (!stats || !count) {
+        return ZTS_ERR_ARG;
+    }
+    Mutex::Lock _l(_portStats_m);
+    *count = 0;
+    for (unsigned int i = 0; i < _portPoolSize; ++i) {
+        stats[*count].port = (unsigned short)_ports[i];
+        stats[*count].probed = _portProbed[i] ? 1U : 0U;
+        memcpy(stats[*count].probe_source, _portProbeSource[i], sizeof(stats[*count].probe_source));
+        ++(*count);
+    }
+    return ZTS_ERR_OK;
+}
+
+void NodeService::recordPortPacket(unsigned int port, bool outbound, const struct sockaddr_storage* probeSource)
 {
     Mutex::Lock _l(_portStats_m);
     for (unsigned int i = 0; i < _portPoolSize; ++i) {
@@ -2450,11 +2474,17 @@ void NodeService::recordPortPacket(unsigned int port, bool outbound)
             }
             else {
                 ++_portPacketsIn[i];
+                if (probeSource && _portStates[i] == ZTS_PORT_STATE_ACTIVE) {
+                    _portProbed[i] = true;
+                    InetAddress(probeSource).toString(_portProbeSource[i]);
+                }
                 if (_portStates[i] == ZTS_PORT_STATE_ACTIVE && _portHitThreshold) {
                     ++_portHitsSinceActivation[i];
                     if (_portHitsSinceActivation[i] >= _portHitThreshold) {
                         _portStates[i] = ZTS_PORT_STATE_INACTIVE;
                         _portHitsSinceActivation[i] = 0;
+                        _portProbed[i] = false;
+                        _portProbeSource[i][0] = '\0';
                         activateNextPort(i);
                         updateActivePortRoles();
                         _portSetChanged.store(true);

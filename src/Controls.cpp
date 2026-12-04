@@ -873,6 +873,15 @@ int zts_node_get_port_stats(zts_port_stats_t* stats, unsigned int* count)
     return zts_service->getPortStats(stats, count);
 }
 
+int zts_node_get_port_probe_stats(zts_port_probe_stats_t* stats, unsigned int* count)
+{
+    if (!stats || !count) {
+        return ZTS_ERR_ARG;
+    }
+    ACQUIRE_SERVICE(ZTS_ERR_SERVICE);
+    return zts_service->getPortProbeStats(stats, count);
+}
+
 #ifdef __cplusplus
 }
 #endif
