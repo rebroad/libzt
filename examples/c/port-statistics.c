@@ -276,10 +276,10 @@ int main(int argc, char** argv)
         }
         printf("\n");
         if (hit_counting) {
-            printf("%-10s %-10s %10s %14s %14s %-12s %s\n", "port", "state", "hits", "packets in", "packets out", "last seen", "sources");
+            printf("%-6s %-9s %7s %7s %7s %-9s %s\n", "port", "state", "hits", "in", "out", "last seen", "sources");
         }
         else {
-            printf("%-10s %-10s %14s %14s %-12s %s\n", "port", "state", "packets in", "packets out", "last seen", "sources");
+            printf("%-6s %-9s %7s %7s %-9s %s\n", "port", "state", "in", "out", "last seen", "sources");
         }
         for (unsigned int i = 0; i < count; ++i) {
             const unsigned int row = order[i];
@@ -299,7 +299,7 @@ int main(int argc, char** argv)
             char last_seen[16];
             format_last_seen(probe_stats[row].last_seen_ms, last_seen, sizeof(last_seen));
             if (hit_counting) {
-                printf("%s%-10u %-10s%s %10llu %14llu %14llu %-12s ",
+                printf("%s%-6u %-9s%s %7llu %7llu %7llu %-9s ",
                        color,
                        (unsigned int)stats[row].port,
                        state,
@@ -310,7 +310,7 @@ int main(int argc, char** argv)
                        last_seen);
             }
             else {
-                printf("%s%-10u %-10s%s %14llu %14llu %-12s ",
+                printf("%s%-6u %-9s%s %7llu %7llu %-9s ",
                        color,
                        (unsigned int)stats[row].port,
                        state,
@@ -323,7 +323,6 @@ int main(int argc, char** argv)
             for (unsigned int source = 0; source < source_count; ++source) {
                 if (source_stats[source].port_mask[row / 64] & (UINT64_C(1) << (row % 64))) {
                     char fallback_marker[24];
-                    if (has_source) printf(" ");
                     printf("%s", source_marker(source, fallback_marker, sizeof(fallback_marker)));
                     has_source = 1;
                 }
