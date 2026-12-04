@@ -186,6 +186,12 @@ int zts_init_set_port_count(unsigned int port_count)
     return zts_service->setPortCount(port_count);
 }
 
+int zts_init_set_port_rotation(unsigned int range_size, unsigned int active_port_count, uint64_t port_hits)
+{
+    ACQUIRE_SERVICE_OFFLINE();
+    return zts_service->setPortRotation(range_size, active_port_count, port_hits);
+}
+
 int zts_init_set_random_port_range(unsigned short start_port, unsigned short end_port)
 {
     ACQUIRE_SERVICE_OFFLINE();

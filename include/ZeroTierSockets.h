@@ -1363,6 +1363,24 @@ ZTS_API int ZTCALL zts_init_set_port(unsigned short port);
 ZTS_API int ZTCALL zts_init_set_port_count(unsigned int port_count);
 
 /**
+ * @brief Rotate active UDP listening ports through a fixed pool of candidate ports.
+ *
+ * The pool is a contiguous range of `range_size` ports selected from the configured random
+ * port range. At most `active_port_count` ports are bound at once. An active port is closed
+ * after receiving `port_hits` datagrams, then another available pool port is activated.
+ * Ports that cannot be bound when activated are reported as stolen. Must be called before
+ * `zts_node_start()`.
+ *
+ * @param range_size Number of candidate ports in the range (1 through 255)
+ * @param active_port_count Maximum simultaneously active ports (1 through range_size)
+ * @param port_hits Positive incoming datagram threshold per activation before rotation
+ * @return `ZTS_ERR_OK` on success, `ZTS_ERR_ARG` if the range or counts are invalid.
+ */
+ZTS_API int ZTCALL zts_init_set_port_rotation(unsigned int range_size,
+                                              unsigned int active_port_count,
+                                              uint64_t port_hits);
+
+/**
  * @brief Set range that random ports will be selected from. This is an initialization function that can
  * only be called before `zts_node_start()`.
  *
@@ -1885,10 +1903,19 @@ typedef struct {
     uint32_t nd6_err;
 } zts_stats_counter_t;
 
-/** Counts of physical ZeroTier UDP packets sent and received on one local port. */
+/** State of a candidate UDP listening port. */
+enum {
+    ZTS_PORT_STATE_INACTIVE = 0,
+    ZTS_PORT_STATE_ACTIVE = 1,
+    ZTS_PORT_STATE_STOLEN = 2
+};
+
+/** Counts and state of one candidate physical ZeroTier UDP port. */
 typedef struct {
     /** Local UDP port */
     unsigned short port;
+    /** One of ZTS_PORT_STATE_* */
+    unsigned int state;
     /** Datagrams received by libzt on this port */
     uint64_t packets_in;
     /** Datagrams successfully sent by libzt from this port */
@@ -1896,7 +1923,7 @@ typedef struct {
 } zts_port_stats_t;
 
 /**
- * @brief Get packet counts for the node's configured listening ports.
+ * @brief Get packet counts and state for the node's candidate listening ports.
  *
  * @param stats Output array with room for up to 255 entries
  * @param count On success, receives the number of entries written

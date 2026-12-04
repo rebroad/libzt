@@ -32,6 +32,7 @@
 
 #include <string>
 #include <vector>
+#include <atomic>
 
 #define ZTS_SERVICE_THREAD_NAME        "ZTServiceThread"
 #define ZTS_EVENT_CALLBACK_THREAD_NAME "ZTEventCallbackThread"
@@ -158,9 +159,19 @@ class NodeService {
     unsigned int _secondaryPort;
     unsigned int _tertiaryPort;
     unsigned int _requestedPortCount;
+    unsigned int _requestedPortPoolSize = 0;
+    unsigned int _requestedActivePortCount = 0;
+    uint64_t _requestedPortHits = 0;
+    unsigned int _portPoolSize = 0;
+    unsigned int _activePortLimit = 0;
+    uint64_t _portHitThreshold = 0;
+    unsigned int _nextPortIndex = 0;
     unsigned int _ports[255] = { 0 };
+    unsigned int _portStates[255] = { 0 };
     uint64_t _portPacketsIn[255] = { 0 };
     uint64_t _portPacketsOut[255] = { 0 };
+    uint64_t _portHitsSinceActivation[255] = { 0 };
+    std::atomic<bool> _portSetChanged{ false };
     Mutex _portStats_m;
 
     unsigned int _randomPortRangeStart;
@@ -419,6 +430,15 @@ class NodeService {
 
     /** Set the number of listening UDP ports (1 through 255) */
     int setPortCount(unsigned int portCount);
+
+    /** Configure a rotating pool of listening UDP ports. */
+    int setPortRotation(unsigned int rangeSize, unsigned int activePortCount, uint64_t portHits);
+
+    /** Activate the next available candidate, called with _portStats_m held. */
+    bool activateNextPort(unsigned int excludedIndex);
+
+    /** Synchronize the primary/secondary/tertiary ports with active candidates. */
+    void updateActivePortRoles();
 
     /** Copy packet statistics for configured listening ports */
     int getPortStats(zts_port_stats_t* stats, unsigned int* count);

@@ -274,7 +274,50 @@ NodeService::ReasonForTermination NodeService::run()
 
         {
         Mutex::Lock portLock(_portStats_m);
-        if (_requestedPortCount) {
+        if (_requestedPortPoolSize) {
+            const unsigned int rangeSize = _requestedPortPoolSize;
+            if (maxPort < minPort || rangeSize > (maxPort - minPort + 1)
+                || (_primaryPort && (_primaryPort < minPort || _primaryPort + rangeSize - 1 > maxPort))) {
+                Mutex::Lock _l(_termReason_m);
+                _termReason = ONE_UNRECOVERABLE_ERROR;
+                _fatalErrorMessage = "port rotation range does not fit configured random port range";
+                return _termReason;
+            }
+            unsigned int startPort = _primaryPort;
+            if (!startPort) {
+                unsigned int randomPort = 0;
+                Utils::getSecureRandom(&randomPort, sizeof(randomPort));
+                startPort = minPort + (randomPort % (maxPort - minPort - rangeSize + 2));
+            }
+            _portPoolSize = rangeSize;
+            _activePortLimit = _requestedActivePortCount;
+            _portHitThreshold = _requestedPortHits;
+            for (unsigned int i = 0; i < _portPoolSize; ++i) {
+                _ports[i] = startPort + i;
+                _portStates[i] = ZTS_PORT_STATE_INACTIVE;
+            }
+            unsigned int activeCount = 0;
+            for (unsigned int i = 0; i < _portPoolSize && activeCount < _activePortLimit; ++i) {
+                if (_trialBind(_ports[i])) {
+                    _portStates[i] = ZTS_PORT_STATE_ACTIVE;
+                    ++activeCount;
+                    _nextPortIndex = (i + 1) % _portPoolSize;
+                }
+                else {
+                    _portStates[i] = ZTS_PORT_STATE_STOLEN;
+                }
+            }
+            if (!activeCount) {
+                Mutex::Lock _l(_termReason_m);
+                _termReason = ONE_UNRECOVERABLE_ERROR;
+                _fatalErrorMessage = "cannot bind any port in requested rotation range";
+                return _termReason;
+            }
+            updateActivePortRoles();
+        }
+        else if (_requestedPortCount) {
+            _portPoolSize = _requestedPortCount;
+            _activePortLimit = _requestedPortCount;
             for (unsigned int i = 0; i < _requestedPortCount; ++i) {
                 const unsigned int configuredPort = (i == 0) ? _primaryPort : 0;
                 bool selected = false;
@@ -291,6 +334,7 @@ NodeService::ReasonForTermination NodeService::run()
                     }
                     if (!duplicate && _trialBind(candidate)) {
                         _ports[i] = candidate;
+                        _portStates[i] = ZTS_PORT_STATE_ACTIVE;
                         selected = true;
                         break;
                     }
@@ -321,6 +365,9 @@ NodeService::ReasonForTermination NodeService::run()
                 }
                 if (_trialBind(_primaryPort)) {
                     _ports[0] = _primaryPort;
+                    _portPoolSize = 1;
+                    _activePortLimit = 1;
+                    _portStates[0] = ZTS_PORT_STATE_ACTIVE;
                     break;
                 }
                 else {
@@ -438,6 +485,7 @@ NodeService::ReasonForTermination NodeService::run()
                 lastOnline = now;
             }
             else if ((!_requestedPortCount) && (_secondaryPort == 0)
+                     && (!_requestedPortPoolSize)
                      && ((now - lastOnline) > ZT_PATH_HEARTBEAT_PERIOD)) {
                 _secondaryPort = _getRandomPort(minPort, maxPort);
                 lastBindRefresh = 0;
@@ -446,18 +494,58 @@ NodeService::ReasonForTermination NodeService::run()
             // Refresh bindings in case device's interfaces have changed,
             // and also sync routes to update any shadow routes (e.g. shadow
             // default)
-            if (((now - lastBindRefresh) >= ZT_BINDER_REFRESH_PERIOD) || (restarted)) {
+            if (((now - lastBindRefresh) >= ZT_BINDER_REFRESH_PERIOD) || restarted
+                || _portSetChanged.exchange(false)) {
                 lastBindRefresh = now;
-                unsigned int p[255] = { 0 };
-                unsigned int pc = 0;
-                for (int i = 0; i < 255; ++i) {
-                    if (_ports[i]) {
-                        p[pc++] = _ports[i];
-                    }
-                }
                 if (! _forceTcpRelay) {
                     // Only bother binding UDP ports if we aren't forcing TCP-relay mode
-                    _binder.refresh(_phy, p, pc, explicitBind, *this);
+                    for (unsigned int attempt = 0; attempt <= _portPoolSize; ++attempt) {
+                        unsigned int p[255] = { 0 };
+                        unsigned int pc = 0;
+                        {
+                            Mutex::Lock _l(_portStats_m);
+                            for (unsigned int i = 0; i < _portPoolSize; ++i) {
+                                if (_portStates[i] == ZTS_PORT_STATE_ACTIVE) {
+                                    p[pc++] = _ports[i];
+                                }
+                            }
+                        }
+                        _binder.refresh(_phy, p, pc, explicitBind, *this);
+                        const std::vector<InetAddress> boundPorts = _binder.allBoundLocalInterfaceAddresses();
+                        bool replacementNeeded = false;
+                        {
+                            Mutex::Lock _l(_portStats_m);
+                            for (unsigned int active = 0; active < pc; ++active) {
+                                unsigned int i = 0;
+                                while (i < _portPoolSize && _ports[i] != p[active]) {
+                                    ++i;
+                                }
+                                if (i == _portPoolSize || _portStates[i] != ZTS_PORT_STATE_ACTIVE) {
+                                    continue;
+                                }
+                                bool bound = false;
+                                for (std::vector<InetAddress>::const_iterator b = boundPorts.begin();
+                                     b != boundPorts.end(); ++b) {
+                                    if (b->port() == _ports[i]) {
+                                        bound = true;
+                                        break;
+                                    }
+                                }
+                                if (!bound) {
+                                    _portStates[i] = ZTS_PORT_STATE_STOLEN;
+                                    _portHitsSinceActivation[i] = 0;
+                                    replacementNeeded = true;
+                                    activateNextPort(i);
+                                }
+                            }
+                            if (replacementNeeded) {
+                                updateActivePortRoles();
+                            }
+                        }
+                        if (!replacementNeeded) {
+                            break;
+                        }
+                    }
                 }
             }
 
@@ -2258,7 +2346,80 @@ int NodeService::setPortCount(unsigned int portCount)
         return ZTS_ERR_ARG;
     }
     _requestedPortCount = portCount;
+    _requestedPortPoolSize = 0;
+    _requestedActivePortCount = 0;
+    _requestedPortHits = 0;
     return ZTS_ERR_OK;
+}
+
+int NodeService::setPortRotation(unsigned int rangeSize, unsigned int activePortCount, uint64_t portHits)
+{
+    Mutex::Lock _lr(_run_m);
+    if (_run) {
+        return ZTS_ERR_SERVICE;
+    }
+    if (rangeSize < 1 || rangeSize > 255 || activePortCount < 1 || activePortCount > rangeSize || !portHits) {
+        return ZTS_ERR_ARG;
+    }
+    _requestedPortCount = 0;
+    _requestedPortPoolSize = rangeSize;
+    _requestedActivePortCount = activePortCount;
+    _requestedPortHits = portHits;
+    return ZTS_ERR_OK;
+}
+
+bool NodeService::activateNextPort(unsigned int excludedIndex)
+{
+    if (!_portPoolSize) {
+        return false;
+    }
+    unsigned int activeCount = 0;
+    for (unsigned int i = 0; i < _portPoolSize; ++i) {
+        activeCount += _portStates[i] == ZTS_PORT_STATE_ACTIVE;
+    }
+    if (activeCount >= _activePortLimit) {
+        return false;
+    }
+    for (unsigned int checked = 0; checked < _portPoolSize; ++checked) {
+        const unsigned int i = _nextPortIndex;
+        _nextPortIndex = (_nextPortIndex + 1) % _portPoolSize;
+        if (i == excludedIndex || _portStates[i] != ZTS_PORT_STATE_INACTIVE) {
+            continue;
+        }
+        if (!_trialBind(_ports[i])) {
+            _portStates[i] = ZTS_PORT_STATE_STOLEN;
+            continue;
+        }
+        _portStates[i] = ZTS_PORT_STATE_ACTIVE;
+        _portHitsSinceActivation[i] = 0;
+        _portSetChanged.store(true);
+        return true;
+    }
+    _portSetChanged.store(true);
+    return false;
+}
+
+void NodeService::updateActivePortRoles()
+{
+    _primaryPort = 0;
+    _secondaryPort = 0;
+    _tertiaryPort = 0;
+    unsigned int role = 0;
+    for (unsigned int i = 0; i < _portPoolSize && role < 3; ++i) {
+        if (_portStates[i] != ZTS_PORT_STATE_ACTIVE) {
+            continue;
+        }
+        if (role == 0) {
+            _primaryPort = _ports[i];
+        }
+        else if (role == 1) {
+            _secondaryPort = _ports[i];
+        }
+        else {
+            _tertiaryPort = _ports[i];
+        }
+        ++role;
+    }
 }
 
 int NodeService::getPortStats(zts_port_stats_t* stats, unsigned int* count)
@@ -2268,11 +2429,9 @@ int NodeService::getPortStats(zts_port_stats_t* stats, unsigned int* count)
     }
     Mutex::Lock _l(_portStats_m);
     *count = 0;
-    for (unsigned int i = 0; i < 255; ++i) {
-        if (!_ports[i]) {
-            continue;
-        }
+    for (unsigned int i = 0; i < _portPoolSize; ++i) {
         stats[*count].port = (unsigned short)_ports[i];
+        stats[*count].state = _portStates[i];
         stats[*count].packets_in = _portPacketsIn[i];
         stats[*count].packets_out = _portPacketsOut[i];
         ++(*count);
@@ -2283,13 +2442,23 @@ int NodeService::getPortStats(zts_port_stats_t* stats, unsigned int* count)
 void NodeService::recordPortPacket(unsigned int port, bool outbound)
 {
     Mutex::Lock _l(_portStats_m);
-    for (unsigned int i = 0; i < 255; ++i) {
+    for (unsigned int i = 0; i < _portPoolSize; ++i) {
         if (_ports[i] == port && port != 0) {
             if (outbound) {
                 ++_portPacketsOut[i];
             }
             else {
                 ++_portPacketsIn[i];
+                if (_portStates[i] == ZTS_PORT_STATE_ACTIVE && _portHitThreshold) {
+                    ++_portHitsSinceActivation[i];
+                    if (_portHitsSinceActivation[i] >= _portHitThreshold) {
+                        _portStates[i] = ZTS_PORT_STATE_INACTIVE;
+                        _portHitsSinceActivation[i] = 0;
+                        activateNextPort(i);
+                        updateActivePortRoles();
+                        _portSetChanged.store(true);
+                    }
+                }
             }
             return;
         }
