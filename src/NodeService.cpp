@@ -424,7 +424,7 @@ NodeService::ReasonForTermination NodeService::run()
                                 uniqueName,
                                 sizeof(uniqueName),
                                 "ZeroTier/%.10llx@%u",
-                                _node->address(),
+                                (unsigned long long)_node->address(),
                                 _ports[2]);
                             _portMapper = new PortMapper(_ports[2], uniqueName);
                         }
@@ -1023,8 +1023,8 @@ int NodeService::nodeVirtualNetworkConfigFunction(
                 *nuptr = (void*)&n;
                 n.tap->setUserEventSystem(_events);
             }
-            // After setting up tap, fall through to CONFIG_UPDATE since we
-            // also want to do this...
+            // After setting up tap, also apply the CONFIG_UPDATE work below.
+            /* fall through */
         case ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_CONFIG_UPDATE:
             memcpy(&(n.config), nwc, sizeof(ZT_VirtualNetworkConfig));
             if (n.tap) {   // sanity check
@@ -1054,7 +1054,7 @@ int NodeService::nodeVirtualNetworkConfigFunction(
                             sizeof(nlcpath),
                             "%s" ZT_PATH_SEPARATOR_S "networks.d" ZT_PATH_SEPARATOR_S "%.16llx.local.conf",
                             _homePath.c_str(),
-                            net_id);
+                            (unsigned long long)net_id);
                         OSUtils::rm(nlcpath);
                     }
                 }
@@ -1396,7 +1396,7 @@ void NodeService::releaseLock() const
 bool NodeService::networkIsReady(uint64_t net_id) const
 {
     if (! net_id) {
-        return ZTS_ERR_ARG;
+        return false;
     }
     Mutex::Lock _l(_nets_m);
     std::map<uint64_t, NetworkState>::const_iterator n(_nets.find(net_id));
@@ -1532,7 +1532,7 @@ int NodeService::getRouteAtIdx(
         inet_ntop(AF_INET6, &(in6->sin6_addr), via, ZTS_INET6_ADDRSTRLEN);
     }
     if (strlen(via) == 0) {
-        strncpy(via, "0.0.0.0", 7);
+        snprintf(via, len, "%s", "0.0.0.0");
         // TODO: Double check
     }
     *flags = netState.config.routes[idx].flags;
@@ -1759,7 +1759,7 @@ void NodeService::nodeStatePutFunction(
     enum ZT_StateObjectType type,
     const uint64_t id[2],
     const void* data,
-    unsigned int len)
+    int len)
 {
     char p[1024] = { 0 };
     FILE* f;
@@ -1768,6 +1768,45 @@ void NodeService::nodeStatePutFunction(
     dirname[0] = 0;
 
     Mutex::Lock _ls(_store_m);
+
+    // The ZeroTier callback uses a negative length for deletion and passes a
+    // null data pointer. Handle it before the write cases inspect or copy data.
+    if (len < 0) {
+        if (_homePath.empty()) {
+            return;
+        }
+        switch (type) {
+            case ZT_STATE_OBJECT_IDENTITY_PUBLIC:
+                OSUtils::ztsnprintf(p, sizeof(p), "%s" ZT_PATH_SEPARATOR_S "identity.public", _homePath.c_str());
+                break;
+            case ZT_STATE_OBJECT_IDENTITY_SECRET:
+                OSUtils::ztsnprintf(p, sizeof(p), "%s" ZT_PATH_SEPARATOR_S "identity.secret", _homePath.c_str());
+                break;
+            case ZT_STATE_OBJECT_PLANET:
+                OSUtils::ztsnprintf(p, sizeof(p), "%s" ZT_PATH_SEPARATOR_S "roots", _homePath.c_str());
+                break;
+            case ZT_STATE_OBJECT_NETWORK_CONFIG:
+                OSUtils::ztsnprintf(
+                    p,
+                    sizeof(p),
+                    "%s" ZT_PATH_SEPARATOR_S "networks.d" ZT_PATH_SEPARATOR_S "%.16llx.conf",
+                    _homePath.c_str(),
+                    (unsigned long long)id[0]);
+                break;
+            case ZT_STATE_OBJECT_PEER:
+                OSUtils::ztsnprintf(
+                    p,
+                    sizeof(p),
+                    "%s" ZT_PATH_SEPARATOR_S "peers.d" ZT_PATH_SEPARATOR_S "%.10llx.peer",
+                    _homePath.c_str(),
+                    (unsigned long long)id[0]);
+                break;
+            default:
+                return;
+        }
+        OSUtils::rm(p);
+        return;
+    }
 
     switch (type) {
         case ZT_STATE_OBJECT_IDENTITY_PUBLIC:
@@ -1834,47 +1873,42 @@ void NodeService::nodeStatePutFunction(
             return;
     }
 
-    if (len >= 0) {
-        // Check to see if we've already written this first. This reduces
-        // redundant writes and I/O overhead on most platforms and has
-        // little effect on others.
-        f = fopen(p, "rb");
-        if (f) {
-            char buf[65535] = { 0 };
-            long l = (long)fread(buf, 1, sizeof(buf), f);
-            fclose(f);
-            if ((l == (long)len) && (memcmp(data, buf, l) == 0)) {
-                return;
-            }
+    // Check to see if we've already written this first. This reduces
+    // redundant writes and I/O overhead on most platforms and has
+    // little effect on others.
+    f = fopen(p, "rb");
+    if (f) {
+        char buf[65535] = { 0 };
+        long l = (long)fread(buf, 1, sizeof(buf), f);
+        fclose(f);
+        if ((l == (long)len) && (memcmp(data, buf, l) == 0)) {
+            return;
         }
+    }
 
+    f = fopen(p, "wb");
+    if ((! f) && (dirname[0])) {   // create subdirectory if it does not exist
+        OSUtils::mkdir(dirname);
         f = fopen(p, "wb");
-        if ((! f) && (dirname[0])) {   // create subdirectory if it does not exist
-            OSUtils::mkdir(dirname);
-            f = fopen(p, "wb");
-        }
-        if (f) {
-            if (fwrite(data, len, 1, f) != 1)
-                fprintf(
-                    stderr,
-                    "WARNING: unable to write to file: %s (I/O "
-                    "error)" ZT_EOL_S,
-                    p);
-            fclose(f);
-            if (secure) {
-                OSUtils::lockDownFile(p, false);
-            }
-        }
-        else {
+    }
+    if (f) {
+        if (fwrite(data, len, 1, f) != 1)
             fprintf(
                 stderr,
-                "WARNING: unable to write to file: %s (unable to "
-                "open)" ZT_EOL_S,
+                "WARNING: unable to write to file: %s (I/O "
+                "error)" ZT_EOL_S,
                 p);
+        fclose(f);
+        if (secure) {
+            OSUtils::lockDownFile(p, false);
         }
     }
     else {
-        OSUtils::rm(p);
+        fprintf(
+            stderr,
+            "WARNING: unable to write to file: %s (unable to "
+            "open)" ZT_EOL_S,
+            p);
     }
 }
 
@@ -2148,10 +2182,10 @@ int NodeService::nodePathCheckFunction(
     return 1;
 }
 
-int NodeService::nodePathLookupFunction(uint64_t ztaddr, unsigned int family, struct sockaddr_storage* result)
+int NodeService::nodePathLookupFunction(uint64_t ztaddr, int family, struct sockaddr_storage* result)
 {
     const Hashtable<uint64_t, std::vector<InetAddress> >* lh = (const Hashtable<uint64_t, std::vector<InetAddress> >*)0;
-    if (family < 0) {
+    if (family == AF_UNSPEC || family < 0) {
         lh = (_node->prng() & 1) ? &_v4Hints : &_v6Hints;
     }
     else if (family == AF_INET) {

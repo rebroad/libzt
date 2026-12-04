@@ -81,7 +81,7 @@ VirtualTap::VirtualTap(
     , _net_id(net_id)
     , _phy(this, false, true)
 {
-    OSUtils::ztsnprintf(vtap_full_name, VTAP_NAME_LEN, "libzt-vtap-%llx", _net_id);
+    OSUtils::ztsnprintf(vtap_full_name, VTAP_NAME_LEN, "libzt-vtap-%llx", (unsigned long long)_net_id);
 #ifndef __WINDOWS__
     ::pipe(_shutdownSignalPipe);
 #endif
@@ -238,12 +238,13 @@ void VirtualTap::setMtu(unsigned int mtu)
 
 void VirtualTap::threadMain() throw()
 {
-    fd_set readfds, nullfds;
+    fd_set readfds, writefds, exceptfds;
     struct timeval tv;
     tv.tv_sec = 0;
     tv.tv_usec = 0;
     FD_ZERO(&readfds);
-    FD_ZERO(&nullfds);
+    FD_ZERO(&writefds);
+    FD_ZERO(&exceptfds);
     int nfds = (int)std::max(_shutdownSignalPipe[0], 0) + 1;
 #if defined(__linux__)
     // pthread_setname_np(pthread_self(), vtap_full_name);
@@ -253,7 +254,7 @@ void VirtualTap::threadMain() throw()
 #endif
     while (true) {
         FD_SET(_shutdownSignalPipe[0], &readfds);
-        select(nfds, &readfds, &nullfds, &nullfds, &tv);
+        select(nfds, &readfds, &writefds, &exceptfds, &tv);
         // writes to shutdown pipe terminate thread
         if (FD_ISSET(_shutdownSignalPipe[0], &readfds)) {
             break;
