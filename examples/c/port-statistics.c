@@ -276,33 +276,29 @@ int main(int argc, char** argv)
         }
         printf("\n");
         if (hit_counting) {
-            printf("%-6s %-9s %7s %7s %7s %-9s %s\n", "port", "state", "hits", "in", "out", "last seen", "sources");
+            printf("%-6s %7s %7s %7s %-9s %s\n", "port", "hits", "in", "out", "last seen", "sources");
         }
         else {
-            printf("%-6s %-9s %7s %7s %-9s %s\n", "port", "state", "in", "out", "last seen", "sources");
+            printf("%-6s %7s %7s %-9s %s\n", "port", "in", "out", "last seen", "sources");
         }
         for (unsigned int i = 0; i < count; ++i) {
             const unsigned int row = order[i];
             const char* color = "";
             const char* reset = "";
-            const char* state = "inactive";
             if (stats[row].state == ZTS_PORT_STATE_ACTIVE) {
                 color = "\033[32m";
                 reset = "\033[0m";
-                state = probe_stats[row].probed ? "probed" : "active";
             }
             else if (stats[row].state == ZTS_PORT_STATE_STOLEN) {
                 color = "\033[90m";
                 reset = "\033[0m";
-                state = "stolen";
             }
             char last_seen[16];
             format_last_seen(probe_stats[row].last_seen_ms, last_seen, sizeof(last_seen));
             if (hit_counting) {
-                printf("%s%-6u %-9s%s %7llu %7llu %7llu %-9s ",
+                printf("%s%-6u%s %7llu %7llu %7llu %-9s ",
                        color,
                        (unsigned int)stats[row].port,
-                       state,
                        reset,
                        (unsigned long long)stats[row].hits_since_activation,
                        (unsigned long long)stats[row].packets_in,
@@ -310,10 +306,9 @@ int main(int argc, char** argv)
                        last_seen);
             }
             else {
-                printf("%s%-6u %-9s%s %7llu %7llu %-9s ",
+                printf("%s%-6u%s %7llu %7llu %-9s ",
                        color,
                        (unsigned int)stats[row].port,
-                       state,
                        reset,
                        (unsigned long long)stats[row].packets_in,
                        (unsigned long long)stats[row].packets_out,
