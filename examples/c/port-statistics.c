@@ -3,6 +3,16 @@
  * local listening port.
  */
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 #include "ZeroTierSockets.h"
 
 #include <signal.h>
@@ -15,6 +25,7 @@
 
 #define TEST_NETWORK_ID UINT64_C(0xe3918db4832a3056)
 #define SOURCE_INITIAL_CAPACITY 64
+#define STARTUP_TIMEOUT_SECONDS 8
 
 typedef struct {
     char address[64];
@@ -69,6 +80,77 @@ static uint64_t authenticated_peer_for_source(
         }
     }
     return 0;
+}
+
+static int udp_port_available(unsigned short port)
+{
+    struct sockaddr_in address4;
+    memset(&address4, 0, sizeof(address4));
+    address4.sin_family = AF_INET;
+    address4.sin_port = htons(port);
+    address4.sin_addr.s_addr = htonl(INADDR_ANY);
+
+#ifdef _WIN32
+    SOCKET socket_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (socket_fd != INVALID_SOCKET) {
+        const int result = bind(socket_fd, (const struct sockaddr*)&address4, (int)sizeof(address4));
+        closesocket(socket_fd);
+        if (result == 0) return 1;
+    }
+#else
+    int socket_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (socket_fd >= 0) {
+        const int result = bind(socket_fd, (const struct sockaddr*)&address4, (socklen_t)sizeof(address4));
+        close(socket_fd);
+        if (result == 0) return 1;
+    }
+#endif
+
+    struct sockaddr_in6 address6;
+    memset(&address6, 0, sizeof(address6));
+    address6.sin6_family = AF_INET6;
+    address6.sin6_port = htons(port);
+    address6.sin6_addr = in6addr_any;
+#ifdef _WIN32
+    socket_fd = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (socket_fd == INVALID_SOCKET) return 0;
+    const int result = bind(socket_fd, (const struct sockaddr*)&address6, (int)sizeof(address6));
+    closesocket(socket_fd);
+#else
+    socket_fd = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (socket_fd < 0) return 0;
+    const int result = bind(socket_fd, (const struct sockaddr*)&address6, (socklen_t)sizeof(address6));
+    close(socket_fd);
+#endif
+    return result == 0;
+}
+
+static int explicit_udp_range_available(
+    unsigned short start_port, unsigned short end_port, unsigned int required_count,
+    unsigned short* unavailable_port)
+{
+#ifdef _WIN32
+    WSADATA winsock_data;
+    if (WSAStartup(MAKEWORD(2, 2), &winsock_data) != 0) return 0;
+#endif
+    unsigned int available_count = 0;
+    unsigned short first_unavailable = 0;
+    for (unsigned int port = start_port; port <= end_port; ++port) {
+        if (udp_port_available((unsigned short)port)) {
+            ++available_count;
+        }
+        else if (!first_unavailable) {
+            first_unavailable = (unsigned short)port;
+        }
+    }
+#ifdef _WIN32
+    WSACleanup();
+#endif
+    if (available_count < required_count) {
+        *unavailable_port = first_unavailable;
+        return 0;
+    }
+    return 1;
 }
 
 static int parse_pool(const char* text, unsigned int* range_size,
@@ -189,6 +271,16 @@ int main(int argc, char** argv)
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
 
+    if (explicit_range) {
+        unsigned short unavailable_port = 0;
+        if (!explicit_udp_range_available(start_port, end_port, active_ports, &unavailable_port)) {
+            fprintf(stderr,
+                    "Unable to provide %u active listeners from the explicitly requested UDP port range; port %u is unavailable or already in use.\n",
+                    active_ports, (unsigned int)unavailable_port);
+            return 1;
+        }
+    }
+
     if ((explicit_range
             && (zts_init_set_random_port_range(start_port, end_port) != ZTS_ERR_OK
                 || zts_init_set_port(start_port) != ZTS_ERR_OK))
@@ -230,6 +322,7 @@ int main(int argc, char** argv)
     int network_joined = 0;
     time_t last_startup_display = 0;
     const time_t startup_time = time(NULL);
+    int startup_failed = 0;
     while (!stopping) {
         if (!network_joined && zts_node_is_online()) {
             printf("Node %010llx online; joining %016llx\n",
@@ -254,8 +347,10 @@ int main(int argc, char** argv)
         unsigned int authenticated_source_count = 0;
         int authenticated_source_result = zts_node_get_port_source_peer_stats(
             NULL, 0, &authenticated_source_count);
-        if (result == ZTS_ERR_SERVICE || probe_result == ZTS_ERR_SERVICE
-            || source_result == ZTS_ERR_SERVICE || authenticated_source_result == ZTS_ERR_SERVICE) {
+        const int service_not_ready = result == ZTS_ERR_SERVICE || probe_result == ZTS_ERR_SERVICE
+            || source_result == ZTS_ERR_SERVICE || authenticated_source_result == ZTS_ERR_SERVICE;
+        const int ports_not_ready = result == ZTS_ERR_OK && count != range_size;
+        if (service_not_ready || ports_not_ready) {
             const time_t now = time(NULL);
             if (now != last_startup_display) {
                 printf("\033[H\033[J");
@@ -263,10 +358,24 @@ int main(int argc, char** argv)
                        (unsigned long long)TEST_NETWORK_ID);
                 printf("Node: starting | online: %s | network transport: waiting\n",
                        zts_node_is_online() ? "yes" : "no");
-                printf("Waiting for libzt service initialization (%llu seconds)...\n",
-                       (unsigned long long)(now - startup_time));
+                printf("Waiting for libzt service initialization (%llu/%u seconds; ports ready %u/%u)...\n",
+                       (unsigned long long)(now - startup_time), STARTUP_TIMEOUT_SECONDS, count, range_size);
                 fflush(stdout);
                 last_startup_display = now;
+            }
+            if (now - startup_time >= STARTUP_TIMEOUT_SECONDS) {
+                if (explicit_range) {
+                    fprintf(stderr,
+                            "Unable to initialize listeners for UDP port range %u-%u within %u seconds; a port may be unavailable.\n",
+                            (unsigned int)start_port, (unsigned int)end_port, STARTUP_TIMEOUT_SECONDS);
+                }
+                else {
+                    fprintf(stderr,
+                            "Unable to initialize libzt listeners within %u seconds.\n",
+                            STARTUP_TIMEOUT_SECONDS);
+                }
+                startup_failed = 1;
+                break;
             }
             zts_util_delay(100);
             continue;
@@ -487,5 +596,6 @@ int main(int argc, char** argv)
     free(source_stats);
 
     printf("Stopping libzt node\n");
-    return zts_node_stop() == ZTS_ERR_OK ? 0 : 1;
+    const int stop_result = zts_node_stop();
+    return startup_failed || stop_result != ZTS_ERR_OK ? 1 : 0;
 }
