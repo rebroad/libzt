@@ -2605,6 +2605,13 @@ int NodeService::getPortSourcePeerStats(
         stats[*count].zt_peer_id = peerId;
         stats[*count].authenticated_packets = source.second.authenticatedPackets;
         stats[*count].packets_at_peer_resolution = source.second.packetsAtPeerResolution;
+        stats[*count].role = ZTS_PEER_ROLE_LEAF;
+        for (unsigned long i = 0; peers && i < peers->peerCount; ++i) {
+            if (peers->peers[i].address == peerId) {
+                stats[*count].role = (zts_peer_role_t)peers->peers[i].role;
+                break;
+            }
+        }
         ++(*count);
     }
     if (peers) {

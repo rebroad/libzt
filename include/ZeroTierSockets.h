@@ -1973,6 +1973,8 @@ typedef struct {
     uint64_t authenticated_packets;
     /** Tracked packets from this source IP and UDP port when its peer ID was first authenticated. */
     uint64_t packets_at_peer_resolution;
+    /** Authenticated peer's trust role (leaf, moon, or planet). */
+    zts_peer_role_t role;
 } zts_port_source_peer_stats_t;
 
 /** Get source endpoints observed in packets authenticated as a unique ZeroTier peer. */

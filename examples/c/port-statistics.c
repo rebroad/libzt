@@ -573,8 +573,24 @@ int main(int argc, char** argv)
                 else {
                     snprintf(source_name, sizeof(source_name), "%s", source_stats[i].address);
                 }
-                const char* highlight = source_stats[i].probed ? "\033[1;35m" : "";
-                const char* reset = source_stats[i].probed ? "\033[0m" : "";
+                const zts_port_source_peer_stats_t* role_peer = NULL;
+                for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
+                    if (strcmp(raw_sources[raw].address, source_stats[i].address) == 0) {
+                        role_peer = authenticated_peer_for_source(
+                            authenticated_sources, authenticated_source_count,
+                            raw_sources[raw].address, raw_sources[raw].port);
+                        if (role_peer && role_peer->zt_peer_id == source_stats[i].peer_id) break;
+                        role_peer = NULL;
+                    }
+                }
+                const char* highlight = "";
+                if (role_peer) {
+                    if (role_peer->role == ZTS_PEER_ROLE_PLANET) highlight = "\033[1;34m";
+                    else if (role_peer->role == ZTS_PEER_ROLE_MOON) highlight = "\033[1;35m";
+                    else highlight = "\033[1;32m";
+                }
+                else if (source_stats[i].probed) highlight = "\033[1;35m";
+                const char* reset = highlight[0] ? "\033[0m" : "";
                 printf("%s  %s %-*s %8llu  ",
                        highlight,
                        source_marker(i, fallback_marker, sizeof(fallback_marker)),
