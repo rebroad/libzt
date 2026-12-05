@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A ZeroTier node running in WebAssembly with browser UDP sockets">
+  <title>libzt browser node</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1>libzt browser node</h1>
+    <p class="note">Chrome Isolated Web App · ZeroTier UDP transport via Direct Sockets</p>
+
+    <section class="controls">
+      <label>Network ID <input id="network-id" value="e3918db4832a3056" maxlength="16" spellcheck="false"></label>
+      <button id="start">Start node and join</button>
+    </section>
+
+    <section class="controls">
+      <label>Peer node ID <input id="peer-id" placeholder="10 hex characters" maxlength="10" spellcheck="false"></label>
+      <button id="probe" disabled>Send authenticated probe</button>
+    </section>
+
+    <p id="message" role="status">Not started</p>
+    <pre id="stats">online: no
+node: —
+network: —
+transport: —</pre>
+    <p class="note">The probe is a ZeroTier user message. The node uses its root and peer paths; this page does not send an unauthenticated UDP scan.</p>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

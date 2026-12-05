@@ -1,0 +1,12 @@
+:root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #10151d; color: #e6edf3; }
+body { margin: 0; padding: 2rem; }
+main { max-width: 760px; margin: auto; }
+h1 { margin-bottom: 0; }
+.note { color: #9daab8; }
+.controls { display: flex; align-items: end; gap: .75rem; flex-wrap: wrap; margin: 1.5rem 0; }
+label { display: grid; gap: .35rem; }
+input, button { font: inherit; border: 1px solid #536273; border-radius: .35rem; padding: .6rem .75rem; background: #1b2531; color: inherit; }
+button { cursor: pointer; background: #1d5d42; border-color: #31835e; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+#message { min-height: 1.5em; color: #9fdbba; }
+pre { padding: 1rem; border-radius: .4rem; background: #080c11; overflow: auto; }

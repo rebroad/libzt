@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "libzt browser node example",
+  "version": "1.0.0",
+  "start_url": "/index.html",
+  "display": "standalone",
+  "permissions_policy": {
+    "direct-sockets": ["self"],
+    "cross-origin-isolated": ["self"]
+  }
+}
