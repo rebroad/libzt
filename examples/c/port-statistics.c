@@ -25,13 +25,12 @@
 
 #define TEST_NETWORK_ID UINT64_C(0xe3918db4832a3056)
 #define SOURCE_INITIAL_CAPACITY 64
-#define STARTUP_TIMEOUT_SECONDS 8
-
 typedef struct {
     char address[64];
     unsigned short port;
     uint64_t peer_id;
     uint64_t packets;
+    uint64_t packets_at_peer_resolution;
     unsigned int probed;
     uint64_t port_mask[4];
 } displayed_source_t;
@@ -70,16 +69,16 @@ static int parse_uint64(const char* text, uint64_t* value)
     return 1;
 }
 
-static uint64_t authenticated_peer_for_source(
+static const zts_port_source_peer_stats_t* authenticated_peer_for_source(
     const zts_port_source_peer_stats_t* peers, unsigned int peer_count,
     const char* address, unsigned short port)
 {
     for (unsigned int i = 0; i < peer_count; ++i) {
         if (peers[i].port == port && strcmp(peers[i].address, address) == 0) {
-            return peers[i].zt_peer_id;
+            return &peers[i];
         }
     }
-    return 0;
+    return NULL;
 }
 
 static int udp_port_available(unsigned short port)
@@ -321,8 +320,6 @@ int main(int argc, char** argv)
     unsigned int source_capacity = 0;
     int network_joined = 0;
     time_t last_startup_display = 0;
-    const time_t startup_time = time(NULL);
-    int startup_failed = 0;
     while (!stopping) {
         if (!network_joined && zts_node_is_online()) {
             printf("Node %010llx online; joining %016llx\n",
@@ -358,24 +355,10 @@ int main(int argc, char** argv)
                        (unsigned long long)TEST_NETWORK_ID);
                 printf("Node: starting | online: %s | network transport: waiting\n",
                        zts_node_is_online() ? "yes" : "no");
-                printf("Waiting for libzt service initialization (%llu/%u seconds; ports ready %u/%u)...\n",
-                       (unsigned long long)(now - startup_time), STARTUP_TIMEOUT_SECONDS, count, range_size);
+                printf("Waiting for libzt service initialization; ports ready %u/%u...\n",
+                       count, range_size);
                 fflush(stdout);
                 last_startup_display = now;
-            }
-            if (now - startup_time >= STARTUP_TIMEOUT_SECONDS) {
-                if (explicit_range) {
-                    fprintf(stderr,
-                            "Unable to initialize listeners for UDP port range %u-%u within %u seconds; a port may be unavailable.\n",
-                            (unsigned int)start_port, (unsigned int)end_port, STARTUP_TIMEOUT_SECONDS);
-                }
-                else {
-                    fprintf(stderr,
-                            "Unable to initialize libzt listeners within %u seconds.\n",
-                            STARTUP_TIMEOUT_SECONDS);
-                }
-                startup_failed = 1;
-                break;
             }
             zts_util_delay(100);
             continue;
@@ -444,9 +427,10 @@ int main(int argc, char** argv)
         }
         if (source_result == ZTS_ERR_OK) {
             for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
-                const uint64_t peer_id = authenticated_peer_for_source(
+                const zts_port_source_peer_stats_t* authenticated_peer = authenticated_peer_for_source(
                     authenticated_sources, authenticated_source_count,
                     raw_sources[raw].address, raw_sources[raw].port);
+                const uint64_t peer_id = authenticated_peer ? authenticated_peer->zt_peer_id : 0;
                 const unsigned short displayed_port = peer_id ? 0 : raw_sources[raw].port;
                 unsigned int displayed = 0;
                 while (displayed < source_count
@@ -463,6 +447,11 @@ int main(int argc, char** argv)
                     ++source_count;
                 }
                 source_stats[displayed].packets += raw_sources[raw].packets;
+                if (authenticated_peer && authenticated_peer->packets_at_peer_resolution
+                    && (!source_stats[displayed].packets_at_peer_resolution
+                        || authenticated_peer->packets_at_peer_resolution < source_stats[displayed].packets_at_peer_resolution)) {
+                    source_stats[displayed].packets_at_peer_resolution = authenticated_peer->packets_at_peer_resolution;
+                }
                 source_stats[displayed].probed |= raw_sources[raw].probed;
                 for (unsigned int mask = 0; mask < 4; ++mask) {
                     source_stats[displayed].port_mask[mask] |= raw_sources[raw].port_mask[mask];
@@ -563,6 +552,7 @@ int main(int argc, char** argv)
         }
         if (source_count) {
             printf("\nSources by packet count:\n");
+            printf("  source                                  packets  at peer ID\n");
             for (unsigned int i = 0; i < source_count; ++i) {
                 char fallback_marker[24];
                 char source_name[96];
@@ -578,13 +568,25 @@ int main(int argc, char** argv)
                 }
                 const char* highlight = source_stats[i].probed ? "\033[1;35m" : "";
                 const char* reset = source_stats[i].probed ? "\033[0m" : "";
-                printf("%s  %s  %-39s %llu packets%s%s\n",
+                if (source_stats[i].packets_at_peer_resolution) {
+                    printf("%s  %s  %-39s %8llu %12llu%s%s\n",
+                           highlight,
+                           source_marker(i, fallback_marker, sizeof(fallback_marker)),
+                           source_name,
+                           (unsigned long long)source_stats[i].packets,
+                           (unsigned long long)source_stats[i].packets_at_peer_resolution,
+                           source_stats[i].probed ? "  probe" : "",
+                           reset);
+                } else {
+                    printf("%s  %s  %-39s %8llu %12s%s%s\n",
                        highlight,
                        source_marker(i, fallback_marker, sizeof(fallback_marker)),
                        source_name,
                        (unsigned long long)source_stats[i].packets,
+                       "-",
                        source_stats[i].probed ? "  probe" : "",
                        reset);
+                }
             }
         }
         fflush(stdout);
@@ -597,5 +599,5 @@ int main(int argc, char** argv)
 
     printf("Stopping libzt node\n");
     const int stop_result = zts_node_stop();
-    return startup_failed || stop_result != ZTS_ERR_OK ? 1 : 0;
+    return stop_result != ZTS_ERR_OK ? 1 : 0;
 }

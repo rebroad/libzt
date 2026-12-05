@@ -181,6 +181,7 @@ class NodeService {
         bool probed = false;
         uint64_t portMask[4] = { 0 };
         uint64_t authenticatedPackets = 0;
+        uint64_t packetsAtPeerResolution = 0;
         uint64_t authenticatedPeerId = 0;
         bool authenticatedPeerAmbiguous = false;
     };

@@ -2604,6 +2604,7 @@ int NodeService::getPortSourcePeerStats(
         stats[*count].port = source.first.second;
         stats[*count].zt_peer_id = peerId;
         stats[*count].authenticated_packets = source.second.authenticatedPackets;
+        stats[*count].packets_at_peer_resolution = source.second.packetsAtPeerResolution;
         ++(*count);
     }
     if (peers) {
@@ -2680,6 +2681,15 @@ void NodeService::recordAuthenticatedPortPacket(
     }
     PortSourceCounters& sourceStats = _portSourcePackets[
         std::make_pair(std::string(sourceIp), (unsigned short)endpoint.port())];
+    if (!sourceStats.authenticatedPackets) {
+        // recordPortPacket() runs first for this datagram, so this frozen count includes
+        // the packet that first authenticated the peer, plus earlier packets from this IP.
+        for (const auto& observed : _portSourcePackets) {
+            if (observed.first.first == sourceIp) {
+                sourceStats.packetsAtPeerResolution += observed.second.packets;
+            }
+        }
+    }
     ++sourceStats.authenticatedPackets;
     if (!sourceStats.authenticatedPeerAmbiguous) {
         if (!sourceStats.authenticatedPeerId) {
