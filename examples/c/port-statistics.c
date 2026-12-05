@@ -447,10 +447,11 @@ int main(int argc, char** argv)
                     ++source_count;
                 }
                 source_stats[displayed].packets += raw_sources[raw].packets;
-                if (authenticated_peer && authenticated_peer->packets_at_peer_resolution
-                    && (!source_stats[displayed].packets_at_peer_resolution
-                        || authenticated_peer->packets_at_peer_resolution < source_stats[displayed].packets_at_peer_resolution)) {
-                    source_stats[displayed].packets_at_peer_resolution = authenticated_peer->packets_at_peer_resolution;
+                if (authenticated_peer) {
+                    // This legend row merges source endpoints for one peer, so add
+                    // each endpoint's frozen raw-packet count rather than choosing one.
+                    source_stats[displayed].packets_at_peer_resolution +=
+                        authenticated_peer->packets_at_peer_resolution;
                 }
                 source_stats[displayed].probed |= raw_sources[raw].probed;
                 for (unsigned int mask = 0; mask < 4; ++mask) {
