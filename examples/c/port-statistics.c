@@ -553,7 +553,7 @@ int main(int argc, char** argv)
         }
         if (source_count) {
             printf("\nSources by packet count:\n");
-            printf("  source                                  packets  at peer ID\n");
+            printf("      %-39s %8s %12s\n", "source", "packets", "at peer ID");
             for (unsigned int i = 0; i < source_count; ++i) {
                 char fallback_marker[24];
                 char source_name[96];
