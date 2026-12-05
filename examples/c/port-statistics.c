@@ -588,6 +588,23 @@ int main(int argc, char** argv)
                        source_stats[i].probed ? "  probe" : "",
                        reset);
                 }
+                if (source_stats[i].peer_id) {
+                    for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
+                        if (strcmp(raw_sources[raw].address, source_stats[i].address) != 0) {
+                            continue;
+                        }
+                        const zts_port_source_peer_stats_t* endpoint_peer = authenticated_peer_for_source(
+                            authenticated_sources, authenticated_source_count,
+                            raw_sources[raw].address, raw_sources[raw].port);
+                        if (!endpoint_peer || endpoint_peer->zt_peer_id != source_stats[i].peer_id) {
+                            continue;
+                        }
+                        printf("      port %5u: %llu packets (%llu at peer ID)\n",
+                               (unsigned int)raw_sources[raw].port,
+                               (unsigned long long)raw_sources[raw].packets,
+                               (unsigned long long)endpoint_peer->packets_at_peer_resolution);
+                    }
+                }
             }
         }
         fflush(stdout);
