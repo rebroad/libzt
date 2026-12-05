@@ -30,7 +30,6 @@ typedef struct {
     unsigned short port;
     uint64_t peer_id;
     uint64_t packets;
-    uint64_t packets_at_peer_resolution;
     unsigned int probed;
     uint64_t port_mask[4];
 } displayed_source_t;
@@ -447,12 +446,6 @@ int main(int argc, char** argv)
                     ++source_count;
                 }
                 source_stats[displayed].packets += raw_sources[raw].packets;
-                if (authenticated_peer) {
-                    // This legend row merges source endpoints for one peer, so add
-                    // each endpoint's frozen raw-packet count rather than choosing one.
-                    source_stats[displayed].packets_at_peer_resolution +=
-                        authenticated_peer->packets_at_peer_resolution;
-                }
                 source_stats[displayed].probed |= raw_sources[raw].probed;
                 for (unsigned int mask = 0; mask < 4; ++mask) {
                     source_stats[displayed].port_mask[mask] |= raw_sources[raw].port_mask[mask];
@@ -552,8 +545,21 @@ int main(int argc, char** argv)
             printf("\n");
         }
         if (source_count) {
+            unsigned int source_name_width = 0;
+            for (unsigned int i = 0; i < source_count; ++i) {
+                unsigned int name_width = (unsigned int)strlen(source_stats[i].address);
+                if (source_stats[i].peer_id) {
+                    name_width += 11;
+                }
+                else if (source_stats[i].port) {
+                    unsigned int digits = 1;
+                    for (unsigned int port = source_stats[i].port; port >= 10; port /= 10) ++digits;
+                    name_width += digits + 1;
+                }
+                if (name_width > source_name_width) source_name_width = name_width;
+            }
             printf("\nSources by packet count:\n");
-            printf("      %-39s %8s %12s\n", "source", "packets", "at peer ID");
+            printf("     %-*s %8s  %s\n", (int)source_name_width, "source", "packets", "at peer ID by port");
             for (unsigned int i = 0; i < source_count; ++i) {
                 char fallback_marker[24];
                 char source_name[96];
@@ -569,26 +575,14 @@ int main(int argc, char** argv)
                 }
                 const char* highlight = source_stats[i].probed ? "\033[1;35m" : "";
                 const char* reset = source_stats[i].probed ? "\033[0m" : "";
-                if (source_stats[i].packets_at_peer_resolution) {
-                    printf("%s  %s  %-39s %8llu %12llu%s%s\n",
-                           highlight,
-                           source_marker(i, fallback_marker, sizeof(fallback_marker)),
-                           source_name,
-                           (unsigned long long)source_stats[i].packets,
-                           (unsigned long long)source_stats[i].packets_at_peer_resolution,
-                           source_stats[i].probed ? "  probe" : "",
-                           reset);
-                } else {
-                    printf("%s  %s  %-39s %8llu %12s%s%s\n",
+                printf("%s  %s %-*s %8llu  ",
                        highlight,
                        source_marker(i, fallback_marker, sizeof(fallback_marker)),
+                       (int)source_name_width,
                        source_name,
-                       (unsigned long long)source_stats[i].packets,
-                       "-",
-                       source_stats[i].probed ? "  probe" : "",
-                       reset);
-                }
+                       (unsigned long long)source_stats[i].packets);
                 if (source_stats[i].peer_id) {
+                    int first_port = 1;
                     for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
                         if (strcmp(raw_sources[raw].address, source_stats[i].address) != 0) {
                             continue;
@@ -599,12 +593,14 @@ int main(int argc, char** argv)
                         if (!endpoint_peer || endpoint_peer->zt_peer_id != source_stats[i].peer_id) {
                             continue;
                         }
-                        printf("      port %5u: %llu packets (%llu at peer ID)\n",
+                        printf("%s%u: %llu",
+                               first_port ? "" : "  ",
                                (unsigned int)raw_sources[raw].port,
-                               (unsigned long long)raw_sources[raw].packets,
                                (unsigned long long)endpoint_peer->packets_at_peer_resolution);
+                        first_port = 0;
                     }
                 }
+                printf("%s%s\n", source_stats[i].probed ? "  probe" : "", reset);
             }
         }
         fflush(stdout);
