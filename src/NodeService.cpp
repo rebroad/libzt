@@ -2682,13 +2682,9 @@ void NodeService::recordAuthenticatedPortPacket(
     PortSourceCounters& sourceStats = _portSourcePackets[
         std::make_pair(std::string(sourceIp), (unsigned short)endpoint.port())];
     if (!sourceStats.authenticatedPackets) {
-        // recordPortPacket() runs first for this datagram, so this frozen count includes
-        // the packet that first authenticated the peer, plus earlier packets from this IP.
-        for (const auto& observed : _portSourcePackets) {
-            if (observed.first.first == sourceIp) {
-                sourceStats.packetsAtPeerResolution += observed.second.packets;
-            }
-        }
+        // recordPortPacket() runs first for this datagram, so this frozen endpoint count
+        // includes unauthenticated packets from the same IP and UDP port as well.
+        sourceStats.packetsAtPeerResolution = sourceStats.packets;
     }
     ++sourceStats.authenticatedPackets;
     if (!sourceStats.authenticatedPeerAmbiguous) {

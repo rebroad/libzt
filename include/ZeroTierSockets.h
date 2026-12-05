@@ -1971,7 +1971,7 @@ typedef struct {
     unsigned short port;
     uint64_t zt_peer_id;
     uint64_t authenticated_packets;
-    /** Total tracked packets from this source IP when its peer ID was first authenticated. */
+    /** Tracked packets from this source IP and UDP port when its peer ID was first authenticated. */
     uint64_t packets_at_peer_resolution;
 } zts_port_source_peer_stats_t;
 
