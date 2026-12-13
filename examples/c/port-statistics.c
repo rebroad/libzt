@@ -34,6 +34,15 @@ typedef struct {
     uint64_t port_mask[4];
 } displayed_source_t;
 
+typedef struct {
+    char address[64];
+    uint64_t peer_id;
+    uint64_t authenticated_direct;
+    uint64_t authenticated_relayed;
+    uint64_t raw_packets;
+    zts_peer_role_t role;
+} displayed_peer_t;
+
 static const char* source_emoji[] = {
     "🐶", "🐱", "🐳", "🐧", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼",
     "🦥", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🙈", "🦝",
@@ -258,6 +267,19 @@ static int compare_source_packets(const void* left, const void* right)
     return 0;
 }
 
+static int compare_peer_raw_packets(const void* left, const void* right)
+{
+    const displayed_peer_t* a = (const displayed_peer_t*)left;
+    const displayed_peer_t* b = (const displayed_peer_t*)right;
+    if (a->raw_packets < b->raw_packets) return 1;
+    if (a->raw_packets > b->raw_packets) return -1;
+    const int address_order = strcmp(a->address, b->address);
+    if (address_order) return address_order;
+    if (a->peer_id < b->peer_id) return -1;
+    if (a->peer_id > b->peer_id) return 1;
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     unsigned int range_size = 30;
@@ -339,6 +361,8 @@ int main(int argc, char** argv)
     unsigned int raw_source_capacity = 0;
     zts_port_source_peer_stats_t* authenticated_sources = NULL;
     unsigned int authenticated_source_capacity = 0;
+    displayed_peer_t* peer_groups = NULL;
+    unsigned int peer_group_capacity = 0;
     displayed_source_t* source_stats = NULL;
     unsigned int source_capacity = 0;
     int network_joined = 0;
@@ -436,6 +460,19 @@ int main(int argc, char** argv)
                 }
             }
         }
+        if (authenticated_source_count > peer_group_capacity) {
+            unsigned int new_capacity = peer_group_capacity ? peer_group_capacity : SOURCE_INITIAL_CAPACITY;
+            while (new_capacity < authenticated_source_count && new_capacity <= UINT_MAX / 2) new_capacity *= 2;
+            if (new_capacity < authenticated_source_count) new_capacity = authenticated_source_count;
+            displayed_peer_t* resized = (displayed_peer_t*)realloc(
+                peer_groups, (size_t)new_capacity * sizeof(*peer_groups));
+            if (!resized) {
+                fprintf(stderr, "Unable to allocate displayed authenticated peer statistics\n");
+                break;
+            }
+            peer_groups = resized;
+            peer_group_capacity = new_capacity;
+        }
         if (source_result == ZTS_ERR_OK && raw_source_count > source_capacity) {
             unsigned int new_capacity = source_capacity ? source_capacity : SOURCE_INITIAL_CAPACITY;
             while (new_capacity < raw_source_count && new_capacity <= UINT_MAX / 2) new_capacity *= 2;
@@ -481,6 +518,42 @@ int main(int argc, char** argv)
             || authenticated_source_result != ZTS_ERR_OK || probe_count != count) {
             fprintf(stderr, "Unable to read listening-port statistics: %d\n", result);
             break;
+        }
+
+        unsigned int peer_group_count = 0;
+        for (unsigned int i = 0; i < authenticated_source_count; ++i) {
+            const zts_port_source_peer_stats_t* peer = &authenticated_sources[i];
+            unsigned int group = 0;
+            while (group < peer_group_count
+                && (peer_groups[group].peer_id != peer->zt_peer_id
+                    || strcmp(peer_groups[group].address, peer->address) != 0)) {
+                ++group;
+            }
+            if (group == peer_group_count) {
+                memset(&peer_groups[group], 0, sizeof(peer_groups[group]));
+                snprintf(peer_groups[group].address, sizeof(peer_groups[group].address), "%s", peer->address);
+                peer_groups[group].peer_id = peer->zt_peer_id;
+                peer_groups[group].role = peer->role;
+                ++peer_group_count;
+            }
+            peer_groups[group].authenticated_direct += peer->observed_direct_packets;
+            peer_groups[group].authenticated_relayed += peer->observed_relayed_packets;
+        }
+        for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
+            const zts_port_source_peer_stats_t* peer = authenticated_peer_for_source(
+                authenticated_sources, authenticated_source_count,
+                raw_sources[raw].address, raw_sources[raw].port);
+            if (!peer) continue;
+            for (unsigned int group = 0; group < peer_group_count; ++group) {
+                if (peer_groups[group].peer_id == peer->zt_peer_id
+                    && strcmp(peer_groups[group].address, peer->address) == 0) {
+                    peer_groups[group].raw_packets += raw_sources[raw].packets;
+                    break;
+                }
+            }
+        }
+        if (peer_group_count > 1) {
+            qsort(peer_groups, peer_group_count, sizeof(*peer_groups), compare_peer_raw_packets);
         }
 
         unsigned int order[255];
@@ -584,7 +657,6 @@ int main(int argc, char** argv)
                 if (name_width > source_name_width) source_name_width = name_width;
             }
             printf("\nExisting API: raw packet totals by observed endpoint\n");
-            printf("Known endpoints are grouped by source IP and authenticated NodeID; unresolved endpoints remain IP:port.\n");
             printf("     %-*s %8s  %s\n", (int)source_name_width, "source IP:ztaddr or IP:port", "packets", "source ports (packets at first auth)");
             for (unsigned int i = 0; i < source_count; ++i) {
                 char fallback_marker[24];
@@ -631,59 +703,31 @@ int main(int argc, char** argv)
         }
         if (authenticated_source_count) {
             unsigned int source_name_width = 0;
-            for (unsigned int i = 0; i < authenticated_source_count; ++i) {
+            for (unsigned int i = 0; i < peer_group_count; ++i) {
                 char source_name[96];
-                snprintf(source_name, sizeof(source_name), "%s:%010llx", authenticated_sources[i].address,
-                         (unsigned long long)authenticated_sources[i].zt_peer_id);
+                snprintf(source_name, sizeof(source_name), "%s:%010llx", peer_groups[i].address,
+                         (unsigned long long)peer_groups[i].peer_id);
                 const unsigned int name_width = (unsigned int)strlen(source_name);
                 if (name_width > source_name_width) source_name_width = name_width;
             }
             printf("\nNew API: authenticated origin by observed endpoint\n");
-            printf("Each source IP and authenticated NodeID appears once; source ports and first-auth counts are listed inline.\n");
-            printf("     %-*s %24s %10s  %s\n", (int)source_name_width,
-                   "source IP:ztaddr", "authenticated (direct, relayed)", "raw total",
+            printf("     %-*s %10s %24s  %s\n", (int)source_name_width,
+                   "source IP:ztaddr", "raw", "authenticated",
                    "source ports (packets at first auth)");
-            for (unsigned int i = 0; i < authenticated_source_count; ++i) {
-                const zts_port_source_peer_stats_t* peer = &authenticated_sources[i];
-                int already_printed = 0;
-                for (unsigned int previous = 0; previous < i; ++previous) {
-                    if (authenticated_sources[previous].zt_peer_id == peer->zt_peer_id
-                        && strcmp(authenticated_sources[previous].address, peer->address) == 0) {
-                        already_printed = 1;
-                        break;
-                    }
-                }
-                if (already_printed) continue;
-                uint64_t authenticated_direct = 0;
-                uint64_t authenticated_relayed = 0;
-                uint64_t raw_endpoint_packets = 0;
-                for (unsigned int pair = i; pair < authenticated_source_count; ++pair) {
-                    if (authenticated_sources[pair].zt_peer_id != peer->zt_peer_id
-                        || strcmp(authenticated_sources[pair].address, peer->address) != 0) continue;
-                    authenticated_direct += authenticated_sources[pair].observed_direct_packets;
-                    authenticated_relayed += authenticated_sources[pair].observed_relayed_packets;
-                }
-                for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
-                    if (strcmp(raw_sources[raw].address, peer->address) != 0) continue;
-                    const zts_port_source_peer_stats_t* endpoint_peer = authenticated_peer_for_source(
-                        authenticated_sources, authenticated_source_count,
-                        raw_sources[raw].address, raw_sources[raw].port);
-                    if (endpoint_peer && endpoint_peer->zt_peer_id == peer->zt_peer_id) {
-                        raw_endpoint_packets += raw_sources[raw].packets;
-                    }
-                }
+            for (unsigned int i = 0; i < peer_group_count; ++i) {
+                const displayed_peer_t* peer = &peer_groups[i];
                 char source_name[96];
                 snprintf(source_name, sizeof(source_name), "%s:%010llx", peer->address,
-                         (unsigned long long)peer->zt_peer_id);
-                printf("     %s%-*s\033[0m %12llu, %-10llu %10llu  ",
+                         (unsigned long long)peer->peer_id);
+                printf("     %s%-*s\033[0m %10llu %12llu, %-10llu  ",
                        endpoint_color(peer->role), (int)source_name_width, source_name,
-                       (unsigned long long)authenticated_direct,
-                       (unsigned long long)authenticated_relayed,
-                       (unsigned long long)raw_endpoint_packets);
+                       (unsigned long long)peer->raw_packets,
+                       (unsigned long long)peer->authenticated_direct,
+                       (unsigned long long)peer->authenticated_relayed);
                 int first_port = 1;
-                for (unsigned int pair = i; pair < authenticated_source_count; ++pair) {
+                for (unsigned int pair = 0; pair < authenticated_source_count; ++pair) {
                     const zts_port_source_peer_stats_t* endpoint_peer = &authenticated_sources[pair];
-                    if (endpoint_peer->zt_peer_id != peer->zt_peer_id
+                    if (endpoint_peer->zt_peer_id != peer->peer_id
                         || strcmp(endpoint_peer->address, peer->address) != 0) continue;
                     printf("%s%u: %llu", first_port ? "" : "  ",
                            (unsigned int)endpoint_peer->port,
@@ -692,7 +736,6 @@ int main(int argc, char** argv)
                 }
                 printf("\n");
             }
-            printf("Direct/relayed counts are route observations from the mutable ZeroTier hop field; ambiguous shared endpoints are left unattributed in raw totals.\n");
         }
         fflush(stdout);
         zts_util_delay(1000);
@@ -700,6 +743,7 @@ int main(int argc, char** argv)
 
     free(raw_sources);
     free(authenticated_sources);
+    free(peer_groups);
     free(source_stats);
 
     printf("Stopping libzt node\n");
