@@ -14,6 +14,8 @@ Each port row shows every emoji for source endpoints that have sent a datagram t
 
 Incoming counts include datagrams delivered to libzt whether or not they contain valid ZeroTier packets; outgoing counts include UDP sends accepted by the local socket. A `probed` state specifically means the datagram payload matched `ZTS_PORT_PROBE_MAGIC`; it does not mean that ZeroTier authenticated the packet. The listener remains active for normal ZeroTier transport traffic.
 
+The source section compares the existing raw endpoint counters with authenticated origin attribution. Raw counts group packets by observed IP address and UDP port; the new rows pair that endpoint with the NodeID returned by packet authentication, so multiple authenticated origins can share one endpoint. Direct/relayed columns summarize the mutable hop field observed on authenticated packets. They describe the observed route and are not proof that a packet was or was not relayed. The endpoint and peer-stat snapshots are sampled separately, so totals can differ slightly while traffic is arriving.
+
 On Unix builds, `port-probe HOST PORT|START-END` sends the recognized marker once to each requested UDP port. For example, run `port-probe 88.157.116.13 43098-43117` on `pi3`, then check `port-statistics` for `probed` rows and their observed source addresses. The sender only confirms that its local OS accepted the UDP sends; receipt is confirmed by the `port-statistics` display. The host firewall and any upstream NAT must permit the probe packets to reach the listener.
 
 Build it with the host examples enabled, then run `port-statistics` from the directory where you want its node identity and cache stored. The node must be authorized on the test network.
