@@ -543,7 +543,8 @@ int main(int argc, char** argv)
                 }
                 if (name_width > source_name_width) source_name_width = name_width;
             }
-            printf("\nSources by packet count:\n");
+            printf("\nExisting API: raw packet totals by observed endpoint\n");
+            printf("This counts packets by source IP:port before attributing an authenticated origin.\n");
             printf("     %-*s %8s  %s\n", (int)source_name_width, "source IP:port", "packets", "candidate ports");
             for (unsigned int i = 0; i < source_count; ++i) {
                 char fallback_marker[24];
@@ -577,18 +578,37 @@ int main(int argc, char** argv)
             }
         }
         if (authenticated_source_count) {
-            printf("\nAuthenticated origin NodeIDs by observed endpoint:\n");
-            printf("     %-22s %-10s %12s %20s %s\n", "source endpoint", "origin ID", "authenticated", "packets at first auth", "role");
+            printf("\nNew API: authenticated origin by observed endpoint\n");
+            printf("The endpoint is the observed transport source; origin ID comes from packet authentication.\n");
+            printf("     %-22s %-10s %12s %20s %10s %8s %8s %s\n",
+                   "source endpoint", "origin ID", "authenticated", "packets at first auth",
+                   "raw total", "direct", "relayed", "role");
             for (unsigned int i = 0; i < authenticated_source_count; ++i) {
                 const zts_port_source_peer_stats_t* peer = &authenticated_sources[i];
                 const char* role = peer->role == ZTS_PEER_ROLE_PLANET ? "planet" :
                     (peer->role == ZTS_PEER_ROLE_MOON ? "moon" : "leaf");
-                printf("     %s:%u %010llx %12llu %20llu %s\n",
-                       peer->address, (unsigned int)peer->port,
+                uint64_t raw_endpoint_packets = 0;
+                for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
+                    if (raw_sources[raw].port == peer->port
+                        && strcmp(raw_sources[raw].address, peer->address) == 0) {
+                        raw_endpoint_packets = raw_sources[raw].packets;
+                        break;
+                    }
+                }
+                char endpoint[96];
+                snprintf(endpoint, sizeof(endpoint), "%s:%u", peer->address, (unsigned int)peer->port);
+                printf("     %-22s %010llx %12llu %20llu %10llu %8llu %8llu %s\n",
+                       endpoint,
                        (unsigned long long)peer->zt_peer_id,
                        (unsigned long long)peer->authenticated_packets,
-                       (unsigned long long)peer->packets_at_peer_resolution, role);
+                       (unsigned long long)peer->packets_at_peer_resolution,
+                       (unsigned long long)raw_endpoint_packets,
+                       (unsigned long long)peer->observed_direct_packets,
+                       (unsigned long long)peer->observed_relayed_packets,
+                       role);
             }
+            printf("Raw totals are endpoint-wide and may be shared by multiple origins; API snapshots are not atomic.\n");
+            printf("Direct/relayed counts classify the mutable ZeroTier hop field and are route observations, not proof.\n");
         }
         fflush(stdout);
         zts_util_delay(1000);

@@ -202,10 +202,11 @@ std::vector<InetAddress> VirtualTap::ips() const
     return _ips;
 }
 
-void VirtualTap::put(const MAC& from, const MAC& to, unsigned int etherType, const void* data, unsigned int len)
+void VirtualTap::put(const MAC& from, const MAC& to, unsigned int etherType, const void* data, unsigned int len,
+                     uint64_t authenticatedPeerNodeId, unsigned int authenticatedPeerHops)
 {
     if (len && _enabled) {
-        zts_lwip_eth_rx(this, from, to, etherType, data, len);
+        zts_lwip_eth_rx(this, from, to, etherType, data, len, authenticatedPeerNodeId, authenticatedPeerHops);
     }
 }
 
@@ -414,7 +415,9 @@ void zts_lwip_eth_rx(
     const MAC& to,
     unsigned int etherType,
     const void* data,
-    unsigned int len)
+    unsigned int len,
+    uint64_t authenticatedPeerNodeId,
+    unsigned int authenticatedPeerHops)
 {
 #ifdef LWIP_STATS
     stats_display();
@@ -433,6 +436,10 @@ void zts_lwip_eth_rx(
         // DEBUG_ERROR("dropped packet: unable to allocate memory for
         // pbuf");
         return;
+    }
+    for (q = p; q != NULL; q = q->next) {
+        q->authenticated_peer_node_id = authenticatedPeerNodeId;
+        q->authenticated_peer_hops = authenticatedPeerHops;
     }
     // First pbuf gets Ethernet header at start
     q = p;

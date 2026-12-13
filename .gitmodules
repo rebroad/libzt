@@ -3,7 +3,8 @@
 	url = https://github.com/zerotier/ZeroTierOne.git
 [submodule "ext/lwip"]
 	path = ext/lwip
-	url = https://github.com/joseph-henry/lwip.git
+	url = https://github.com/rebroad/lwip.git
+	branch = elsemesh-authenticated-peer-info
 [submodule "ext/lwip-contrib"]
 	path = ext/lwip-contrib
 	url = https://github.com/joseph-henry/lwip-contrib.git

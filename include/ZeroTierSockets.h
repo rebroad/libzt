@@ -1965,12 +1965,20 @@ typedef struct {
 } zts_port_source_stats_t;
 ZTS_API int ZTCALL zts_node_get_port_source_stats(zts_port_source_stats_t* stats, unsigned int capacity, unsigned int* count);
 
-/** An observed source endpoint paired with an authenticated origin ZeroTier peer. Multiple rows may share an endpoint. */
+/**
+ * An observed source endpoint paired with an authenticated origin ZeroTier peer.
+ * Multiple rows may share an endpoint. Route counters are observations, not
+ * cryptographic proof, because the ZeroTier hop field is mutable in transit.
+ */
 typedef struct {
     char address[64];
     unsigned short port;
     uint64_t zt_peer_id;
     uint64_t authenticated_packets;
+    /** Authenticated packets whose mutable ZeroTier hop field was observed as zero. */
+    uint64_t observed_direct_packets;
+    /** Authenticated packets whose mutable ZeroTier hop field was observed as non-zero. */
+    uint64_t observed_relayed_packets;
     /** Tracked packets from this source IP and UDP port when its peer ID was first authenticated. */
     uint64_t packets_at_peer_resolution;
     /** Authenticated peer's trust role (leaf, moon, or planet). */
@@ -2591,6 +2599,23 @@ ZTS_API int ZTCALL zts_listen(int fd, int backlog);
  *     experiences a problem, `ZTS_ERR_ARG` if invalid argument. Sets `zts_errno`
  */
 ZTS_API int ZTCALL zts_accept(int fd, char* remote_addr, int len, unsigned short* port);
+
+/** Authenticated ZeroTier origin and observed route metadata for an accepted TCP socket. */
+typedef struct {
+    /** Authenticated origin NodeID; zero means no authenticated ZeroTier origin is available. */
+    uint64_t node_id;
+    /** Observed mutable ZeroTier hop count; meaningful only when node_id is non-zero. */
+    unsigned int observed_hops;
+} zts_peer_info_t;
+
+/**
+ * @brief Get authenticated origin metadata for an accepted TCP socket.
+ *
+ * The NodeID is taken from ZeroTier packet authentication and attached to the
+ * accepted connection. It is not inferred from the remote IP/MAC. The observed
+ * hop count is mutable routing metadata, not cryptographic proof of a relay.
+ */
+ZTS_API int ZTCALL zts_getpeerinfo(int fd, zts_peer_info_t* peer_info);
 
 /**
  * @brief Send data to remote host

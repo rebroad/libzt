@@ -184,6 +184,8 @@ class NodeService {
     };
     struct PortSourcePeerCounters {
         uint64_t authenticatedPackets = 0;
+        uint64_t observedDirectPackets = 0;
+        uint64_t observedRelayedPackets = 0;
         uint64_t packetsAtPeerResolution = 0;
         uint64_t lastSeenMs = 0;
     };
@@ -413,7 +415,9 @@ class NodeService {
         unsigned int etherType,
         unsigned int vlanId,
         const void* data,
-        unsigned int len);
+        unsigned int len,
+        uint64_t authenticatedPeerNodeId,
+        unsigned int authenticatedPeerHops);
 
     int nodePathCheckFunction(uint64_t ztaddr, const int64_t localSocket, const struct sockaddr_storage* remoteAddr);
 
@@ -467,7 +471,8 @@ class NodeService {
     /** Record a physical UDP packet against one of the configured ports */
     void recordPortPacket(unsigned int port, bool outbound, const struct sockaddr_storage* probeSource = 0, bool isProbe = false);
     /** Associate a UDP source endpoint with a peer only after packet authentication succeeds. */
-    void recordAuthenticatedPortPacket(unsigned int localPort, const struct sockaddr_storage* source, uint64_t peerId);
+    void recordAuthenticatedPortPacket(unsigned int localPort, const struct sockaddr_storage* source, uint64_t peerId,
+                                       unsigned int observedHops);
 
     /** Set random range to select backup ports from */
     int setRandomPortRange(unsigned short startPort, unsigned short endPort);

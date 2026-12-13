@@ -537,6 +537,19 @@ int zts_getpeername(int fd, char* remote_addr_str, int len, unsigned short* port
     return zts_util_ntop(sa, addrlen, remote_addr_str, len, port);
 }
 
+int zts_getpeerinfo(int fd, zts_peer_info_t* peer_info)
+{
+    if (!transport_ok()) {
+        return ZTS_ERR_SERVICE;
+    }
+    if (!peer_info) {
+        return ZTS_ERR_ARG;
+    }
+    return lwip_getpeerinfo(fd, &peer_info->node_id, &peer_info->observed_hops) == 0
+        ? ZTS_ERR_OK
+        : zts_errno;
+}
+
 int zts_getsockname(int fd, char* local_addr_str, int len, unsigned short* port)
 {
     if (! transport_ok()) {

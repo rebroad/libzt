@@ -109,7 +109,8 @@ class VirtualTap {
     /**
      * Presents data to the user-space stack
      */
-    void put(const MAC& from, const MAC& to, unsigned int etherType, const void* data, unsigned int len);
+    void put(const MAC& from, const MAC& to, unsigned int etherType, const void* data, unsigned int len,
+             uint64_t authenticatedPeerNodeId, unsigned int authenticatedPeerHops);
 
     /**
      * Scan multicast groups
@@ -304,7 +305,9 @@ void zts_lwip_eth_rx(
     const MAC& to,
     unsigned int etherType,
     const void* data,
-    unsigned int len);
+    unsigned int len,
+    uint64_t authenticatedPeerNodeId,
+    unsigned int authenticatedPeerHops);
 
 }   // namespace ZeroTier
 

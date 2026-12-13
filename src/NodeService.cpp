@@ -126,12 +126,15 @@ static void SnodeVirtualNetworkFrameFunction(
     unsigned int etherType,
     unsigned int vlanId,
     const void* data,
-    unsigned int len)
+    unsigned int len,
+    uint64_t authenticatedPeerNodeId,
+    unsigned int authenticatedPeerHops)
 {
     ZTS_UNUSED_ARG(node);
     ZTS_UNUSED_ARG(tptr);
     reinterpret_cast<NodeService*>(uptr)
-        ->nodeVirtualNetworkFrameFunction(net_id, nuptr, sourceMac, destMac, etherType, vlanId, data, len);
+        ->nodeVirtualNetworkFrameFunction(net_id, nuptr, sourceMac, destMac, etherType, vlanId, data, len,
+                                           authenticatedPeerNodeId, authenticatedPeerHops);
 }
 
 static int SnodePathCheckFunction(
@@ -790,6 +793,7 @@ void NodeService::phyOnDatagram(
     if ((len >= 16) && (reinterpret_cast<const InetAddress*>(from)->ipScope() == InetAddress::IP_SCOPE_GLOBAL))
         _lastDirectReceiveFromGlobal = OSUtils::now();
     Address authenticatedPeer;
+    unsigned int authenticatedPeerHops = 0;
     const ZT_ResultCode rc = _node->processWirePacket(
         (void*)0,
         OSUtils::now(),
@@ -800,12 +804,14 @@ void NodeService::phyOnDatagram(
         len,
         &_nextBackgroundTaskDeadline,
         &authenticatedPeer,
-        localPort);
+        localPort,
+        &authenticatedPeerHops);
     if (authenticatedPeer && from && localPort) {
         recordAuthenticatedPortPacket(
             localPort,
             reinterpret_cast<const struct sockaddr_storage*>(from),
-            authenticatedPeer.toInt());
+            authenticatedPeer.toInt(),
+            authenticatedPeerHops);
     }
     if (ZT_ResultCode_isFatal(rc)) {
         char tmp[256] = { 0 };
@@ -2116,7 +2122,9 @@ void NodeService::nodeVirtualNetworkFrameFunction(
     unsigned int etherType,
     unsigned int vlanId,
     const void* data,
-    unsigned int len)
+    unsigned int len,
+    uint64_t authenticatedPeerNodeId,
+    unsigned int authenticatedPeerHops)
 {
     ZTS_UNUSED_ARG(vlanId);
     ZTS_UNUSED_ARG(net_id);
@@ -2124,7 +2132,8 @@ void NodeService::nodeVirtualNetworkFrameFunction(
     if ((! n) || (! n->tap)) {
         return;
     }
-    n->tap->put(MAC(sourceMac), MAC(destMac), etherType, data, len);
+    n->tap->put(MAC(sourceMac), MAC(destMac), etherType, data, len, authenticatedPeerNodeId,
+                authenticatedPeerHops);
 }
 
 int NodeService::nodePathCheckFunction(
@@ -2566,6 +2575,8 @@ int NodeService::getPortSourcePeerStats(
         stats[*count].port = std::get<1>(source.first);
         stats[*count].zt_peer_id = peerId;
         stats[*count].authenticated_packets = source.second.authenticatedPackets;
+        stats[*count].observed_direct_packets = source.second.observedDirectPackets;
+        stats[*count].observed_relayed_packets = source.second.observedRelayedPackets;
         stats[*count].packets_at_peer_resolution = source.second.packetsAtPeerResolution;
         stats[*count].role = ZTS_PEER_ROLE_LEAF;
         for (unsigned long i = 0; peers && i < peers->peerCount; ++i) {
@@ -2626,7 +2637,7 @@ void NodeService::recordPortPacket(unsigned int port, bool outbound, const struc
 }
 
 void NodeService::recordAuthenticatedPortPacket(
-    unsigned int localPort, const struct sockaddr_storage* source, uint64_t peerId)
+    unsigned int localPort, const struct sockaddr_storage* source, uint64_t peerId, unsigned int observedHops)
 {
     if (!localPort || !source || !peerId) {
         return;
@@ -2669,6 +2680,12 @@ void NodeService::recordAuthenticatedPortPacket(
             ? 0 : endpointStats->second.packets;
     }
     ++peerStats.authenticatedPackets;
+    if (observedHops == 0) {
+        ++peerStats.observedDirectPackets;
+    }
+    else {
+        ++peerStats.observedRelayedPackets;
+    }
     peerStats.lastSeenMs = (uint64_t)OSUtils::now();
 }
 
