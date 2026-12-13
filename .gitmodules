@@ -4,7 +4,7 @@
 [submodule "ext/lwip"]
 	path = ext/lwip
 	url = https://github.com/rebroad/lwip.git
-	branch = elsemesh-authenticated-peer-info
+	branch = main
 [submodule "ext/lwip-contrib"]
 	path = ext/lwip-contrib
 	url = https://github.com/joseph-henry/lwip-contrib.git
