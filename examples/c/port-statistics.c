@@ -207,6 +207,42 @@ static const char* source_marker(unsigned int index, char* fallback, size_t fall
     return fallback;
 }
 
+static const zts_port_source_peer_stats_t* authenticated_peer_for_source(
+    const zts_port_source_peer_stats_t* peers, unsigned int peer_count,
+    const char* address, unsigned short port)
+{
+    const zts_port_source_peer_stats_t* match = NULL;
+    for (unsigned int i = 0; i < peer_count; ++i) {
+        if (peers[i].port != port || strcmp(peers[i].address, address) != 0) {
+            continue;
+        }
+        if (match && match->zt_peer_id != peers[i].zt_peer_id) {
+            return NULL;
+        }
+        match = &peers[i];
+    }
+    return match;
+}
+
+static const zts_port_source_peer_stats_t* authenticated_peer_for_id(
+    const zts_port_source_peer_stats_t* peers, unsigned int peer_count,
+    const char* address, uint64_t peer_id)
+{
+    for (unsigned int i = 0; i < peer_count; ++i) {
+        if (peers[i].zt_peer_id == peer_id && strcmp(peers[i].address, address) == 0) {
+            return &peers[i];
+        }
+    }
+    return NULL;
+}
+
+static const char* endpoint_color(zts_peer_role_t role)
+{
+    if (role == ZTS_PEER_ROLE_PLANET) return "\033[1;34m";
+    if (role == ZTS_PEER_ROLE_MOON) return "\033[1;35m";
+    return "\033[1;32m";
+}
+
 static int compare_source_packets(const void* left, const void* right)
 {
     const displayed_source_t* a = (const displayed_source_t*)left;
@@ -414,8 +450,11 @@ int main(int argc, char** argv)
         }
         if (source_result == ZTS_ERR_OK) {
             for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
-                const uint64_t peer_id = 0;
-                const unsigned short displayed_port = raw_sources[raw].port;
+                const zts_port_source_peer_stats_t* peer = authenticated_peer_for_source(
+                    authenticated_sources, authenticated_source_count,
+                    raw_sources[raw].address, raw_sources[raw].port);
+                const uint64_t peer_id = peer ? peer->zt_peer_id : 0;
+                const unsigned short displayed_port = peer_id ? 0 : raw_sources[raw].port;
                 unsigned int displayed = 0;
                 while (displayed < source_count
                     && (strcmp(source_stats[displayed].address, raw_sources[raw].address) != 0
@@ -532,83 +571,128 @@ int main(int argc, char** argv)
         if (source_count) {
             unsigned int source_name_width = 0;
             for (unsigned int i = 0; i < source_count; ++i) {
-                unsigned int name_width = (unsigned int)strlen(source_stats[i].address);
+                char source_name[96];
                 if (source_stats[i].peer_id) {
-                    name_width += 11;
+                    snprintf(source_name, sizeof(source_name), "%s:%010llx", source_stats[i].address,
+                             (unsigned long long)source_stats[i].peer_id);
                 }
-                else if (source_stats[i].port) {
-                    unsigned int digits = 1;
-                    for (unsigned int port = source_stats[i].port; port >= 10; port /= 10) ++digits;
-                    name_width += digits + 1;
+                else {
+                    snprintf(source_name, sizeof(source_name), "%s:%u", source_stats[i].address,
+                             (unsigned int)source_stats[i].port);
                 }
+                const unsigned int name_width = (unsigned int)strlen(source_name);
                 if (name_width > source_name_width) source_name_width = name_width;
             }
             printf("\nExisting API: raw packet totals by observed endpoint\n");
-            printf("This counts packets by source IP:port before attributing an authenticated origin.\n");
-            printf("     %-*s %8s  %s\n", (int)source_name_width, "source IP:port", "packets", "candidate ports");
+            printf("Known endpoints are grouped by source IP and authenticated NodeID; unresolved endpoints remain IP:port.\n");
+            printf("     %-*s %8s  %s\n", (int)source_name_width, "source IP:ztaddr or IP:port", "packets", "source ports (packets at first auth)");
             for (unsigned int i = 0; i < source_count; ++i) {
                 char fallback_marker[24];
                 char source_name[96];
                 if (source_stats[i].peer_id) {
-                    snprintf(source_name, sizeof(source_name), "%s/%010llx", source_stats[i].address,
+                    snprintf(source_name, sizeof(source_name), "%s:%010llx", source_stats[i].address,
                              (unsigned long long)source_stats[i].peer_id);
                 }
-                else if (source_stats[i].port) {
-                    snprintf(source_name, sizeof(source_name), "%s/%u", source_stats[i].address, source_stats[i].port);
-                }
                 else {
-                    snprintf(source_name, sizeof(source_name), "%s", source_stats[i].address);
+                    snprintf(source_name, sizeof(source_name), "%s:%u", source_stats[i].address,
+                             (unsigned int)source_stats[i].port);
                 }
-                const char* highlight = source_stats[i].probed ? "\033[1;35m" : "";
+                const zts_port_source_peer_stats_t* role_peer = source_stats[i].peer_id
+                    ? authenticated_peer_for_id(authenticated_sources, authenticated_source_count,
+                                                source_stats[i].address, source_stats[i].peer_id)
+                    : NULL;
+                const char* highlight = role_peer ? endpoint_color(role_peer->role)
+                    : (source_stats[i].probed ? "\033[1;35m" : "");
                 const char* reset = highlight[0] ? "\033[0m" : "";
-                printf("%s  %s %-*s %8llu  ",
-                       highlight,
+                printf("  %s%s%-*s%s %8llu  ",
                        source_marker(i, fallback_marker, sizeof(fallback_marker)),
+                       highlight,
                        (int)source_name_width,
                        source_name,
+                       reset,
                        (unsigned long long)source_stats[i].packets);
-                int first_port = 1;
-                for (unsigned int port = 0; port < count; ++port) {
-                    if (source_stats[i].port_mask[port / 64] & (UINT64_C(1) << (port % 64))) {
-                        printf("%s%u", first_port ? "" : "  ", (unsigned int)stats[port].port);
+                if (source_stats[i].peer_id) {
+                    int first_port = 1;
+                    for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
+                        if (strcmp(raw_sources[raw].address, source_stats[i].address) != 0) continue;
+                        const zts_port_source_peer_stats_t* peer = authenticated_peer_for_source(
+                            authenticated_sources, authenticated_source_count,
+                            raw_sources[raw].address, raw_sources[raw].port);
+                        if (!peer || peer->zt_peer_id != source_stats[i].peer_id) continue;
+                        printf("%s%u: %llu", first_port ? "" : "  ",
+                               (unsigned int)raw_sources[raw].port,
+                               (unsigned long long)peer->packets_at_peer_resolution);
                         first_port = 0;
                     }
                 }
-                printf("%s%s\n", source_stats[i].probed ? "  probe" : "", reset);
+                if (source_stats[i].probed) printf("  probe");
+                printf("\n");
             }
         }
         if (authenticated_source_count) {
+            unsigned int source_name_width = 0;
+            for (unsigned int i = 0; i < authenticated_source_count; ++i) {
+                char source_name[96];
+                snprintf(source_name, sizeof(source_name), "%s:%010llx", authenticated_sources[i].address,
+                         (unsigned long long)authenticated_sources[i].zt_peer_id);
+                const unsigned int name_width = (unsigned int)strlen(source_name);
+                if (name_width > source_name_width) source_name_width = name_width;
+            }
             printf("\nNew API: authenticated origin by observed endpoint\n");
-            printf("The endpoint is the observed transport source; origin ID comes from packet authentication.\n");
-            printf("     %-22s %-10s %12s %20s %10s %8s %8s %s\n",
-                   "source endpoint", "origin ID", "authenticated", "packets at first auth",
-                   "raw total", "direct", "relayed", "role");
+            printf("Each source IP and authenticated NodeID appears once; source ports and first-auth counts are listed inline.\n");
+            printf("     %-*s %24s %10s  %s\n", (int)source_name_width,
+                   "source IP:ztaddr", "authenticated (direct, relayed)", "raw total",
+                   "source ports (packets at first auth)");
             for (unsigned int i = 0; i < authenticated_source_count; ++i) {
                 const zts_port_source_peer_stats_t* peer = &authenticated_sources[i];
-                const char* role = peer->role == ZTS_PEER_ROLE_PLANET ? "planet" :
-                    (peer->role == ZTS_PEER_ROLE_MOON ? "moon" : "leaf");
-                uint64_t raw_endpoint_packets = 0;
-                for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
-                    if (raw_sources[raw].port == peer->port
-                        && strcmp(raw_sources[raw].address, peer->address) == 0) {
-                        raw_endpoint_packets = raw_sources[raw].packets;
+                int already_printed = 0;
+                for (unsigned int previous = 0; previous < i; ++previous) {
+                    if (authenticated_sources[previous].zt_peer_id == peer->zt_peer_id
+                        && strcmp(authenticated_sources[previous].address, peer->address) == 0) {
+                        already_printed = 1;
                         break;
                     }
                 }
-                char endpoint[96];
-                snprintf(endpoint, sizeof(endpoint), "%s:%u", peer->address, (unsigned int)peer->port);
-                printf("     %-22s %010llx %12llu %20llu %10llu %8llu %8llu %s\n",
-                       endpoint,
-                       (unsigned long long)peer->zt_peer_id,
-                       (unsigned long long)peer->authenticated_packets,
-                       (unsigned long long)peer->packets_at_peer_resolution,
-                       (unsigned long long)raw_endpoint_packets,
-                       (unsigned long long)peer->observed_direct_packets,
-                       (unsigned long long)peer->observed_relayed_packets,
-                       role);
+                if (already_printed) continue;
+                uint64_t authenticated_direct = 0;
+                uint64_t authenticated_relayed = 0;
+                uint64_t raw_endpoint_packets = 0;
+                for (unsigned int pair = i; pair < authenticated_source_count; ++pair) {
+                    if (authenticated_sources[pair].zt_peer_id != peer->zt_peer_id
+                        || strcmp(authenticated_sources[pair].address, peer->address) != 0) continue;
+                    authenticated_direct += authenticated_sources[pair].observed_direct_packets;
+                    authenticated_relayed += authenticated_sources[pair].observed_relayed_packets;
+                }
+                for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
+                    if (strcmp(raw_sources[raw].address, peer->address) != 0) continue;
+                    const zts_port_source_peer_stats_t* endpoint_peer = authenticated_peer_for_source(
+                        authenticated_sources, authenticated_source_count,
+                        raw_sources[raw].address, raw_sources[raw].port);
+                    if (endpoint_peer && endpoint_peer->zt_peer_id == peer->zt_peer_id) {
+                        raw_endpoint_packets += raw_sources[raw].packets;
+                    }
+                }
+                char source_name[96];
+                snprintf(source_name, sizeof(source_name), "%s:%010llx", peer->address,
+                         (unsigned long long)peer->zt_peer_id);
+                printf("     %s%-*s\033[0m %12llu, %-10llu %10llu  ",
+                       endpoint_color(peer->role), (int)source_name_width, source_name,
+                       (unsigned long long)authenticated_direct,
+                       (unsigned long long)authenticated_relayed,
+                       (unsigned long long)raw_endpoint_packets);
+                int first_port = 1;
+                for (unsigned int pair = i; pair < authenticated_source_count; ++pair) {
+                    const zts_port_source_peer_stats_t* endpoint_peer = &authenticated_sources[pair];
+                    if (endpoint_peer->zt_peer_id != peer->zt_peer_id
+                        || strcmp(endpoint_peer->address, peer->address) != 0) continue;
+                    printf("%s%u: %llu", first_port ? "" : "  ",
+                           (unsigned int)endpoint_peer->port,
+                           (unsigned long long)endpoint_peer->packets_at_peer_resolution);
+                    first_port = 0;
+                }
+                printf("\n");
             }
-            printf("Raw totals are endpoint-wide and may be shared by multiple origins; API snapshots are not atomic.\n");
-            printf("Direct/relayed counts classify the mutable ZeroTier hop field and are route observations, not proof.\n");
+            printf("Direct/relayed counts are route observations from the mutable ZeroTier hop field; ambiguous shared endpoints are left unattributed in raw totals.\n");
         }
         fflush(stdout);
         zts_util_delay(1000);
