@@ -2606,7 +2606,7 @@ typedef struct {
     uint64_t node_id;
     /** Observed mutable ZeroTier hop count; meaningful only when node_id is non-zero. */
     unsigned int observed_hops;
-} zts_peer_info_t;
+} zts_socket_peer_info_t;
 
 /**
  * @brief Get authenticated origin metadata for an accepted TCP socket.
@@ -2615,7 +2615,7 @@ typedef struct {
  * accepted connection. It is not inferred from the remote IP/MAC. The observed
  * hop count is mutable routing metadata, not cryptographic proof of a relay.
  */
-ZTS_API int ZTCALL zts_getpeerinfo(int fd, zts_peer_info_t* peer_info);
+ZTS_API int ZTCALL zts_getpeerinfo(int fd, zts_socket_peer_info_t* peer_info);
 
 /**
  * @brief Send data to remote host

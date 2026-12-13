@@ -537,7 +537,7 @@ int zts_getpeername(int fd, char* remote_addr_str, int len, unsigned short* port
     return zts_util_ntop(sa, addrlen, remote_addr_str, len, port);
 }
 
-int zts_getpeerinfo(int fd, zts_peer_info_t* peer_info)
+int zts_getpeerinfo(int fd, zts_socket_peer_info_t* peer_info)
 {
     if (!transport_ok()) {
         return ZTS_ERR_SERVICE;
