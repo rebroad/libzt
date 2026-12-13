@@ -2545,14 +2545,10 @@ int NodeService::getPortSourcePeerStats(
     zts_port_source_peer_stats_t* stats, unsigned int capacity, unsigned int* count)
 {
     if (!count || (!stats && capacity)) return ZTS_ERR_ARG;
-    std::vector<std::pair<std::pair<std::string, unsigned short>, PortSourceCounters>> sources;
+    std::vector<std::pair<std::tuple<std::string, unsigned short, uint64_t>, PortSourcePeerCounters>> sources;
     {
         Mutex::Lock _l(_portStats_m);
-        for (const auto& source : _portSourcePackets) {
-            if (source.second.authenticatedPackets) {
-                sources.push_back(source);
-            }
-        }
+        sources.assign(_portSourcePeerPackets.begin(), _portSourcePeerPackets.end());
     }
     std::sort(sources.begin(), sources.end(), [](const auto& a, const auto& b) {
         return a.second.authenticatedPackets > b.second.authenticatedPackets;
@@ -2564,44 +2560,10 @@ int NodeService::getPortSourcePeerStats(
     *count = 0;
     ZT_PeerList* peers = _node ? _node->peers() : NULL;
     for (const auto& source : sources) {
-        uint64_t peerId = 0;
-        bool peerIdAmbiguous = false;
-        if (peers) {
-            for (unsigned long i = 0; i < peers->peerCount; ++i) {
-                const ZT_Peer& peer = peers->peers[i];
-                for (unsigned int j = 0; j < peer.pathCount; ++j) {
-                    const ZT_PeerPhysicalPath& path = peer.paths[j];
-                    if (!isQueryablePeerPath(path)) {
-                        continue;
-                    }
-                    const InetAddress endpoint(&path.address);
-                    char address[64] = { 0 };
-                    endpoint.toIpString(address);
-                    if (endpoint.port() != source.first.second
-                        || source.first.first != address) {
-                        continue;
-                    }
-                    if (peerId && peerId != peer.address) {
-                        peerIdAmbiguous = true;
-                    }
-                    else {
-                        peerId = peer.address;
-                    }
-                }
-            }
-        }
-        if (peerIdAmbiguous) {
-            peerId = 0;
-        }
-        else if (!peerId && !source.second.authenticatedPeerAmbiguous) {
-            peerId = source.second.authenticatedPeerId;
-        }
-        if (!peerId) {
-            continue;
-        }
         if (*count >= capacity) break;
-        snprintf(stats[*count].address, sizeof(stats[*count].address), "%s", source.first.first.c_str());
-        stats[*count].port = source.first.second;
+        const uint64_t peerId = std::get<2>(source.first);
+        snprintf(stats[*count].address, sizeof(stats[*count].address), "%s", std::get<0>(source.first).c_str());
+        stats[*count].port = std::get<1>(source.first);
         stats[*count].zt_peer_id = peerId;
         stats[*count].authenticated_packets = source.second.authenticatedPackets;
         stats[*count].packets_at_peer_resolution = source.second.packetsAtPeerResolution;
@@ -2675,6 +2637,8 @@ void NodeService::recordAuthenticatedPortPacket(
     }
     char sourceIp[64] = { 0 };
     endpoint.toIpString(sourceIp);
+    const auto endpointKey = std::make_pair(std::string(sourceIp), (unsigned short)endpoint.port());
+    const auto peerKey = std::make_tuple(endpointKey.first, endpointKey.second, peerId);
     Mutex::Lock _l(_portStats_m);
     bool trackedPort = false;
     for (unsigned int i = 0; i < _portPoolSize; ++i) {
@@ -2686,22 +2650,26 @@ void NodeService::recordAuthenticatedPortPacket(
     if (!trackedPort) {
         return;
     }
-    PortSourceCounters& sourceStats = _portSourcePackets[
-        std::make_pair(std::string(sourceIp), (unsigned short)endpoint.port())];
-    if (!sourceStats.authenticatedPackets) {
-        // recordPortPacket() runs first for this datagram, so this frozen endpoint count
-        // includes unauthenticated packets from the same IP and UDP port as well.
-        sourceStats.packetsAtPeerResolution = sourceStats.packets;
-    }
-    ++sourceStats.authenticatedPackets;
-    if (!sourceStats.authenticatedPeerAmbiguous) {
-        if (!sourceStats.authenticatedPeerId) {
-            sourceStats.authenticatedPeerId = peerId;
-        } else if (sourceStats.authenticatedPeerId != peerId) {
-            sourceStats.authenticatedPeerId = 0;
-            sourceStats.authenticatedPeerAmbiguous = true;
+    auto peerEntry = _portSourcePeerPackets.find(peerKey);
+    if (peerEntry == _portSourcePeerPackets.end() && _portSourcePeerPackets.size() >= 16384) {
+        auto oldest = _portSourcePeerPackets.begin();
+        for (auto candidate = _portSourcePeerPackets.begin(); candidate != _portSourcePeerPackets.end(); ++candidate) {
+            if (candidate->second.lastSeenMs < oldest->second.lastSeenMs) {
+                oldest = candidate;
+            }
         }
+        _portSourcePeerPackets.erase(oldest);
+        peerEntry = _portSourcePeerPackets.end();
     }
+    PortSourcePeerCounters& peerStats = peerEntry == _portSourcePeerPackets.end()
+        ? _portSourcePeerPackets[peerKey] : peerEntry->second;
+    if (!peerStats.authenticatedPackets) {
+        const auto endpointStats = _portSourcePackets.find(endpointKey);
+        peerStats.packetsAtPeerResolution = endpointStats == _portSourcePackets.end()
+            ? 0 : endpointStats->second.packets;
+    }
+    ++peerStats.authenticatedPackets;
+    peerStats.lastSeenMs = (uint64_t)OSUtils::now();
 }
 
 int NodeService::setRandomPortRange(unsigned short startPort, unsigned short endPort)

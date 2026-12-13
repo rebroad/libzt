@@ -1965,7 +1965,7 @@ typedef struct {
 } zts_port_source_stats_t;
 ZTS_API int ZTCALL zts_node_get_port_source_stats(zts_port_source_stats_t* stats, unsigned int capacity, unsigned int* count);
 
-/** A source endpoint mapped to its unique authenticated ZeroTier peer. */
+/** An observed source endpoint paired with an authenticated origin ZeroTier peer. Multiple rows may share an endpoint. */
 typedef struct {
     char address[64];
     unsigned short port;
@@ -1977,7 +1977,7 @@ typedef struct {
     zts_peer_role_t role;
 } zts_port_source_peer_stats_t;
 
-/** Get source endpoints observed in packets authenticated as a unique ZeroTier peer. */
+/** Get observed endpoint and authenticated origin peer pairs. Uses the NodeID from packet authentication, not endpoint-to-peer path matching. */
 ZTS_API int ZTCALL zts_node_get_port_source_peer_stats(
     zts_port_source_peer_stats_t* stats, unsigned int capacity, unsigned int* count);
 

@@ -35,6 +35,7 @@
 #include <atomic>
 #include <map>
 #include <utility>
+#include <tuple>
 
 #define ZTS_SERVICE_THREAD_NAME        "ZTServiceThread"
 #define ZTS_EVENT_CALLBACK_THREAD_NAME "ZTEventCallbackThread"
@@ -180,12 +181,14 @@ class NodeService {
         uint64_t packets = 0;
         bool probed = false;
         uint64_t portMask[4] = { 0 };
+    };
+    struct PortSourcePeerCounters {
         uint64_t authenticatedPackets = 0;
         uint64_t packetsAtPeerResolution = 0;
-        uint64_t authenticatedPeerId = 0;
-        bool authenticatedPeerAmbiguous = false;
+        uint64_t lastSeenMs = 0;
     };
     std::map<std::pair<std::string, unsigned short>, PortSourceCounters> _portSourcePackets;
+    std::map<std::tuple<std::string, unsigned short, uint64_t>, PortSourcePeerCounters> _portSourcePeerPackets;
     std::atomic<bool> _portSetChanged{ false };
     Mutex _portStats_m;
 
