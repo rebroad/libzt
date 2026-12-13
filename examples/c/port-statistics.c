@@ -38,7 +38,8 @@ typedef struct {
     char address[64];
     uint64_t peer_id;
     uint64_t authenticated_direct;
-    uint64_t authenticated_relayed;
+    uint64_t authenticated_relayed_by_me;
+    uint64_t authenticated_relayed_for_me;
     uint64_t raw_packets;
     zts_peer_role_t role;
 } displayed_peer_t;
@@ -533,7 +534,7 @@ int main(int argc, char** argv)
                 ++peer_group_count;
             }
             peer_groups[group].authenticated_direct += peer->observed_direct_packets;
-            peer_groups[group].authenticated_relayed += peer->observed_relayed_packets;
+            peer_groups[group].authenticated_relayed_for_me += peer->observed_relayed_packets;
         }
         for (unsigned int pair = 0; pair < authenticated_source_count; ++pair) {
             const zts_port_source_peer_stats_t* peer = &authenticated_sources[pair];
@@ -552,9 +553,71 @@ int main(int argc, char** argv)
                 }
             }
         }
+        /* Fold relay observations onto the already displayed origin and relay rows. */
+        for (unsigned int pair = 0; pair < authenticated_source_count; ++pair) {
+            const zts_port_source_peer_stats_t* relayed = &authenticated_sources[pair];
+            if (!relayed->observed_relayed_packets) continue;
+
+            uint64_t relay_peer_id = 0;
+            int ambiguous_relay = 0;
+            for (unsigned int candidate = 0; candidate < authenticated_source_count; ++candidate) {
+                const zts_port_source_peer_stats_t* endpoint = &authenticated_sources[candidate];
+                if (endpoint->port != relayed->port
+                    || strcmp(endpoint->address, relayed->address) != 0
+                    || endpoint->role != ZTS_PEER_ROLE_PLANET
+                    || !endpoint->observed_direct_packets) continue;
+                if (relay_peer_id && relay_peer_id != endpoint->zt_peer_id) {
+                    ambiguous_relay = 1;
+                    break;
+                }
+                relay_peer_id = endpoint->zt_peer_id;
+            }
+            if (!relay_peer_id || ambiguous_relay || relay_peer_id == relayed->zt_peer_id) continue;
+
+            unsigned int origin_row = peer_group_count;
+            unsigned int endpoint_row = peer_group_count;
+            unsigned int relay_row = peer_group_count;
+            for (unsigned int group = 0; group < peer_group_count; ++group) {
+                if (peer_groups[group].peer_id == relayed->zt_peer_id
+                    && peer_groups[group].authenticated_direct
+                    && (origin_row == peer_group_count
+                        || peer_groups[group].authenticated_direct > peer_groups[origin_row].authenticated_direct)) {
+                    origin_row = group;
+                }
+                if (peer_groups[group].peer_id == relayed->zt_peer_id
+                    && strcmp(peer_groups[group].address, relayed->address) == 0) {
+                    endpoint_row = group;
+                }
+                if (peer_groups[group].peer_id == relay_peer_id
+                    && strcmp(peer_groups[group].address, relayed->address) == 0
+                    && peer_groups[group].authenticated_direct) {
+                    relay_row = group;
+                }
+            }
+            if (origin_row == peer_group_count || endpoint_row == peer_group_count
+                || relay_row == peer_group_count) continue;
+
+            const uint64_t count = relayed->observed_relayed_packets;
+            if (peer_groups[endpoint_row].authenticated_relayed_for_me >= count) {
+                peer_groups[endpoint_row].authenticated_relayed_for_me -= count;
+            }
+            peer_groups[origin_row].authenticated_relayed_for_me += count;
+            peer_groups[relay_row].authenticated_relayed_by_me += count;
+        }
+
+        unsigned int displayed_peer_count = 0;
+        for (unsigned int group = 0; group < peer_group_count; ++group) {
+            displayed_peer_t* peer = &peer_groups[group];
+            if (!peer->authenticated_direct && !peer->authenticated_relayed_for_me) continue;
+            if (displayed_peer_count != group) peer_groups[displayed_peer_count] = *peer;
+            ++displayed_peer_count;
+        }
+        peer_group_count = displayed_peer_count;
+
         for (unsigned int group = 0; group < peer_group_count; ++group) {
             const uint64_t authenticated_packets = peer_groups[group].authenticated_direct
-                + peer_groups[group].authenticated_relayed;
+                + peer_groups[group].authenticated_relayed_by_me
+                + peer_groups[group].authenticated_relayed_for_me;
             if (peer_groups[group].raw_packets < authenticated_packets) {
                 peer_groups[group].raw_packets = authenticated_packets;
             }
@@ -723,13 +786,14 @@ int main(int argc, char** argv)
                 snprintf(raw_count, sizeof(raw_count), "%llu", (unsigned long long)peer_groups[i].raw_packets);
                 const unsigned int this_raw_width = (unsigned int)strlen(raw_count);
                 if (this_raw_width > raw_width) raw_width = this_raw_width;
-                snprintf(authenticated_count, sizeof(authenticated_count), "%llu, %llu",
+                snprintf(authenticated_count, sizeof(authenticated_count), "%llu, %llu, %llu",
                          (unsigned long long)peer_groups[i].authenticated_direct,
-                         (unsigned long long)peer_groups[i].authenticated_relayed);
+                         (unsigned long long)peer_groups[i].authenticated_relayed_by_me,
+                         (unsigned long long)peer_groups[i].authenticated_relayed_for_me);
                 const unsigned int this_authenticated_width = (unsigned int)strlen(authenticated_count);
                 if (this_authenticated_width > authenticated_width) authenticated_width = this_authenticated_width;
             }
-            printf("\nNew API: authenticated origin by observed endpoint\n");
+            printf("\nNew API: authenticated counts by peer (direct, relayed-by-me, relayed-for-me)\n");
             printf("     %-*s %*s %*s %s\n", (int)source_name_width,
                    "source IP:ztaddr", (int)raw_width, "raw", (int)authenticated_width, "authenticated",
                    "source ports (packets at first auth)");
@@ -739,9 +803,10 @@ int main(int argc, char** argv)
                 char authenticated_count[64];
                 snprintf(source_name, sizeof(source_name), "%s:%010llx", peer->address,
                          (unsigned long long)peer->peer_id);
-                snprintf(authenticated_count, sizeof(authenticated_count), "%llu, %llu",
+                snprintf(authenticated_count, sizeof(authenticated_count), "%llu, %llu, %llu",
                          (unsigned long long)peer->authenticated_direct,
-                         (unsigned long long)peer->authenticated_relayed);
+                         (unsigned long long)peer->authenticated_relayed_by_me,
+                         (unsigned long long)peer->authenticated_relayed_for_me);
                 const unsigned int authenticated_text_width = (unsigned int)strlen(authenticated_count);
                 const unsigned int authenticated_padding = authenticated_width > authenticated_text_width
                     ? authenticated_width - authenticated_text_width : 0;
