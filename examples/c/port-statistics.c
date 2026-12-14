@@ -1,6 +1,6 @@
 /**
- * Join the test network and show physical ZeroTier UDP packet counts by
- * local listening port.
+ * Join the test network and compare endpoint-only physical UDP counters with
+ * packet-authenticated origin NodeIDs by local listening port.
  */
 
 #ifdef _WIN32
@@ -28,7 +28,6 @@
 typedef struct {
     char address[64];
     unsigned short port;
-    uint64_t peer_id;
     uint64_t packets;
     unsigned int probed;
     uint64_t port_mask[4];
@@ -40,7 +39,7 @@ typedef struct {
     uint64_t authenticated_direct;
     uint64_t authenticated_relayed_by_me;
     uint64_t authenticated_relayed_for_me;
-    uint64_t raw_packets;
+    uint64_t raw_at_authentication;
     zts_peer_role_t role;
 } displayed_peer_t;
 
@@ -217,19 +216,6 @@ static const char* source_marker(unsigned int index, char* fallback, size_t fall
     return fallback;
 }
 
-static const zts_port_source_peer_stats_t* authenticated_peer_for_source(
-    const zts_port_source_peer_stats_t* peers, unsigned int peer_count,
-    const char* address, unsigned short port)
-{
-    for (unsigned int i = 0; i < peer_count; ++i) {
-        if (peers[i].port != port || strcmp(peers[i].address, address) != 0) {
-            continue;
-        }
-        return &peers[i];
-    }
-    return NULL;
-}
-
 static const char* endpoint_color(zts_peer_role_t role)
 {
     if (role == ZTS_PEER_ROLE_PLANET) return "\033[1;34m";
@@ -247,8 +233,6 @@ static int compare_source_packets(const void* left, const void* right)
     if (address_order) return address_order;
     if (a->port < b->port) return -1;
     if (a->port > b->port) return 1;
-    if (a->peer_id < b->peer_id) return -1;
-    if (a->peer_id > b->peer_id) return 1;
     return 0;
 }
 
@@ -256,8 +240,8 @@ static int compare_peer_raw_packets(const void* left, const void* right)
 {
     const displayed_peer_t* a = (const displayed_peer_t*)left;
     const displayed_peer_t* b = (const displayed_peer_t*)right;
-    if (a->raw_packets < b->raw_packets) return 1;
-    if (a->raw_packets > b->raw_packets) return -1;
+    if (a->raw_at_authentication < b->raw_at_authentication) return 1;
+    if (a->raw_at_authentication > b->raw_at_authentication) return -1;
     const int address_order = strcmp(a->address, b->address);
     if (address_order) return address_order;
     if (a->peer_id < b->peer_id) return -1;
@@ -472,23 +456,16 @@ int main(int argc, char** argv)
         }
         if (source_result == ZTS_ERR_OK) {
             for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
-                const zts_port_source_peer_stats_t* peer = authenticated_peer_for_source(
-                    authenticated_sources, authenticated_source_count,
-                    raw_sources[raw].address, raw_sources[raw].port);
-                const uint64_t peer_id = peer ? peer->zt_peer_id : 0;
-                const unsigned short displayed_port = peer_id ? 0 : raw_sources[raw].port;
                 unsigned int displayed = 0;
                 while (displayed < source_count
                     && (strcmp(source_stats[displayed].address, raw_sources[raw].address) != 0
-                        || source_stats[displayed].port != displayed_port
-                        || source_stats[displayed].peer_id != peer_id)) {
+                        || source_stats[displayed].port != raw_sources[raw].port)) {
                     ++displayed;
                 }
                 if (displayed == source_count) {
                     memset(&source_stats[displayed], 0, sizeof(source_stats[displayed]));
                     snprintf(source_stats[displayed].address, sizeof(source_stats[displayed].address), "%s", raw_sources[raw].address);
-                    source_stats[displayed].port = displayed_port;
-                    source_stats[displayed].peer_id = peer_id;
+                    source_stats[displayed].port = raw_sources[raw].port;
                     ++source_count;
                 }
                 source_stats[displayed].packets += raw_sources[raw].packets;
@@ -523,23 +500,7 @@ int main(int argc, char** argv)
             }
             peer_groups[group].authenticated_direct += peer->observed_direct_packets;
             peer_groups[group].authenticated_relayed_for_me += peer->observed_relayed_packets;
-        }
-        for (unsigned int pair = 0; pair < authenticated_source_count; ++pair) {
-            const zts_port_source_peer_stats_t* peer = &authenticated_sources[pair];
-            unsigned int group = 0;
-            while (group < peer_group_count
-                && (peer_groups[group].peer_id != peer->zt_peer_id
-                    || strcmp(peer_groups[group].address, peer->address) != 0)) {
-                ++group;
-            }
-            if (group == peer_group_count) continue;
-            for (unsigned int raw = 0; raw < raw_source_count; ++raw) {
-                if (peer->port == raw_sources[raw].port
-                    && strcmp(peer->address, raw_sources[raw].address) == 0) {
-                    peer_groups[group].raw_packets += raw_sources[raw].packets;
-                    break;
-                }
-            }
+            peer_groups[group].raw_at_authentication += peer->packets_at_peer_resolution;
         }
         /* Fold relay observations onto the already displayed origin and relay rows. */
         for (unsigned int pair = 0; pair < authenticated_source_count; ++pair) {
@@ -602,14 +563,6 @@ int main(int argc, char** argv)
         }
         peer_group_count = displayed_peer_count;
 
-        for (unsigned int group = 0; group < peer_group_count; ++group) {
-            const uint64_t authenticated_packets = peer_groups[group].authenticated_direct
-                + peer_groups[group].authenticated_relayed_by_me
-                + peer_groups[group].authenticated_relayed_for_me;
-            if (peer_groups[group].raw_packets < authenticated_packets) {
-                peer_groups[group].raw_packets = authenticated_packets;
-            }
-        }
         if (peer_group_count > 1) {
             qsort(peer_groups, peer_group_count, sizeof(*peer_groups), compare_peer_raw_packets);
         }
@@ -700,6 +653,7 @@ int main(int argc, char** argv)
             printf("\n");
         }
         if (authenticated_source_count) {
+            printf("\nRaw source totals are endpoint-only; raw@first-auth is that endpoint's count when the NodeID was first authenticated.\n");
             unsigned int source_name_width = 0;
             unsigned int raw_width = 3;
             unsigned int authenticated_width = (unsigned int)strlen("authenticated");
@@ -711,7 +665,7 @@ int main(int argc, char** argv)
                          (unsigned long long)peer_groups[i].peer_id);
                 const unsigned int name_width = (unsigned int)strlen(source_name);
                 if (name_width > source_name_width) source_name_width = name_width;
-                snprintf(raw_count, sizeof(raw_count), "%llu", (unsigned long long)peer_groups[i].raw_packets);
+                snprintf(raw_count, sizeof(raw_count), "%llu", (unsigned long long)peer_groups[i].raw_at_authentication);
                 const unsigned int this_raw_width = (unsigned int)strlen(raw_count);
                 if (this_raw_width > raw_width) raw_width = this_raw_width;
                 snprintf(authenticated_count, sizeof(authenticated_count), "%llu, %llu, %llu",
@@ -723,7 +677,7 @@ int main(int argc, char** argv)
             }
             printf("\n");
             printf("    %-*s %*s %*s %s\n", (int)source_name_width,
-                   "source IP:ztaddr", (int)raw_width, "raw", (int)authenticated_width, "authenticated",
+                   "source IP:ztaddr", (int)raw_width, "raw@first-auth", (int)authenticated_width, "authenticated",
                    "source ports (packets at first auth)");
             for (unsigned int i = 0; i < peer_group_count; ++i) {
                 const displayed_peer_t* peer = &peer_groups[i];
@@ -744,7 +698,7 @@ int main(int argc, char** argv)
                 printf("%s %s %-*s %*llu %*s%s%*s ",
                        endpoint_color(peer->role), source_marker(i, fallback_marker, sizeof(fallback_marker)),
                        (int)source_name_width, source_name,
-                       (int)raw_width, (unsigned long long)peer->raw_packets,
+                       (int)raw_width, (unsigned long long)peer->raw_at_authentication,
                        (int)authenticated_left_padding, "", authenticated_count,
                        (int)authenticated_right_padding, "");
                 int first_port = 1;
